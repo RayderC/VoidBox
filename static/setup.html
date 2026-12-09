@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up · VoidBox</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="authwrap">
+  <form class="authbox" id="f">
+    <div class="brand"><img src="/favicon.svg" width="34" height="34" alt=""><span>VoidBox</span></div>
+    <div class="hint">Welcome! Create the admin account. This page only works from your home network
+      and disappears once an account exists.</div>
+    <label class="f">Username <input name="username" autocomplete="username" autofocus required></label>
+    <label class="f">Password <input name="password" type="password" autocomplete="new-password" required minlength="6"></label>
+    <div class="err" id="err"></div>
+    <button class="btn primary" type="submit">Create admin</button>
+  </form>
+</div>
+<script src="/common.js"></script>
+<script>
+api('GET', '/api/auth/setup').then(s => {
+  if (!s.needed) location.href = '/login';
+  else if (!s.local) $('#err').textContent = 'Open VoidBox from your home network to finish setup.';
+});
+$('#f').onsubmit = async e => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button'); btn.disabled = true; $('#err').textContent = '';
+  try { await api('POST', '/api/auth/setup', Object.fromEntries(new FormData(e.target))); location.href = '/'; }
+  catch (err) { $('#err').textContent = err.message; btn.disabled = false; }
+};
+</script>
+</body>
+</html>

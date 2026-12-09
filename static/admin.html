@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin · VoidBox</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1 class="page">Users <div class="spacer"></div><button class="btn primary" id="addBtn">+ Add user</button></h1>
+  <div class="panel">
+    <div class="tablewrap"><table>
+      <thead><tr><th>Username</th><th>Role</th><th>Created</th><th>Last sign-in</th><th>Devices</th><th></th></tr></thead>
+      <tbody id="users"></tbody>
+    </table></div>
+  </div>
+  <div class="panel" style="margin-top:14px">
+    <h2>Roles</h2>
+    <div class="hint" style="line-height:1.8">
+      <span class="role admin">admin</span> everything, plus this page<br>
+      <span class="role mod">mod</span> create and delete VMs, plus everything a user can do<br>
+      <span class="role user">user</span> open, start, restart and shut down VMs
+    </div>
+  </div>
+</main>
+
+<dialog id="dlg">
+  <form id="uform">
+    <h2 id="dlgTitle">Add user</h2>
+    <label class="f">Username <input name="username" required autocomplete="off"></label>
+    <label class="f">Role <select name="role">
+      <option value="user">user</option><option value="mod">mod</option><option value="admin">admin</option>
+    </select></label>
+    <label class="f"><span id="pwLabel">Password</span>
+      <input name="password" type="password" autocomplete="new-password" minlength="6"></label>
+    <div class="hint" id="pwHint" hidden>Leave the password empty to keep it. A new password signs them out everywhere.</div>
+    <div class="err" id="uErr"></div>
+    <div class="foot">
+      <button class="btn" type="button" data-close>Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="delDlg">
+  <form id="delForm">
+    <h2>Delete <span id="delName"></span>?</h2>
+    <div class="hint">Their account is removed and they're signed out. VMs are not affected.</div>
+    <div class="err" id="delErr"></div>
+    <div class="foot">
+      <button class="btn" type="button" data-close>Cancel</button>
+      <button class="btn danger-fill" type="submit">Delete user</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/common.js"></script>
+<script>
+let me, users = [], editing = null, deleting = null;
+
+async function load() {
+  users = await api('GET', '/api/users');
+  $('#users').innerHTML = users.map(u => `<tr>
+    <td><b>${esc(u.username)}</b>${u.id === me.id ? ' <span class="hint">(you)</span>' : ''}</td>
+    <td><span class="role ${u.role}">${u.role}</span></td>
+    <td>${esc(u.created_at)}</td>
+    <td>${u.last_signin ? ago(u.last_signin) : '<span class="hint">never</span>'}</td>
+    <td>${u.sessions}</td>
+    <td><div class="actions">
+      <button class="btn sm" onclick="edit(${u.id})">Edit</button>
+      <button class="btn sm" onclick="signout(${u.id})" ${u.sessions ? '' : 'disabled'}>Sign out</button>
+      ${u.id === me.id ? '' : `<button class="btn sm danger" onclick="askDel(${u.id})">Delete</button>`}
+    </div></td></tr>`).join('');
+}
+
+function openDlg(u) {
+  editing = u; const f = $('#uform'); f.reset(); $('#uErr').textContent = '';
+  $('#dlgTitle').textContent = u ? `Edit ${u.username}` : 'Add user';
+  f.username.value = u ? u.username : ''; f.role.value = u ? u.role : 'user';
+  f.password.required = !u; $('#pwLabel').textContent = u ? 'New password' : 'Password';
+  $('#pwHint').hidden = !u;
+  $('#dlg').showModal();
+}
+$('#addBtn').onclick = () => openDlg(null);
+function edit(id) { openDlg(users.find(u => u.id === id)); }
+
+$('#uform').onsubmit = async e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(e.target));
+  try {
+    if (editing) await api('PATCH', `/api/users/${editing.id}`, d);
+    else await api('POST', '/api/users', d);
+    $('#dlg').close(); toast(editing ? 'Saved' : `Added ${d.username}`); load();
+  } catch (err) { $('#uErr').textContent = err.message; }
+};
+
+async function signout(id) {
+  const r = await api('POST', `/api/users/${id}/signout`);
+  toast(`Signed out ${r.ended} device${r.ended === 1 ? '' : 's'}`); load();
+}
+function askDel(id) {
+  deleting = users.find(u => u.id === id); $('#delName').textContent = deleting.username;
+  $('#delErr').textContent = ''; $('#delDlg').showModal();
+}
+$('#delForm').onsubmit = async e => {
+  e.preventDefault();
+  try { await api('DELETE', `/api/users/${deleting.id}`); $('#delDlg').close(); toast('User deleted'); load(); }
+  catch (err) { $('#delErr').textContent = err.message; }
+};
+
+(async () => { me = await initNav('admin'); load(); })();
+</script>
+</body>
+</html>

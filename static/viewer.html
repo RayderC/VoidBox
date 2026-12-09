@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VM · VoidBox</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/style.css">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; animation: none; }
+  .vbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex-wrap: wrap;
+    background: rgba(10, 10, 18, .92); border-bottom: 1px solid var(--border-bright); }
+  .vbar .title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+  .vbar select { max-width: 200px; padding: 6px 8px; }
+  #wrap { flex: 1; position: relative; background: #000; }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #off { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--text-muted); }
+</style>
+</head>
+<body>
+<div class="vbar">
+  <a class="btn sm" href="/">← All VMs</a>
+  <div class="title"><span class="dot" id="dot"></span>
+    <select class="in" id="switch" title="Switch VM"></select>
+    <span class="hint hide-sm" id="specs"></span></div>
+  <button class="btn sm" id="fsBtn">⛶ Full screen</button>
+  <a class="btn sm hide-sm" id="tabBtn" target="_blank">New tab ↗</a>
+  <button class="btn sm" id="rbBtn">Restart</button>
+  <button class="btn sm danger" id="stopBtn">Shut down</button>
+</div>
+<div id="wrap">
+  <iframe id="screen" allow="fullscreen; clipboard-read; clipboard-write" hidden></iframe>
+  <div id="off" hidden><div><p id="offMsg">This VM is off.</p>
+    <button class="btn primary" id="startBtn">Start VM</button></div></div>
+</div>
+<script src="/common.js"></script>
+<script>
+const name = decodeURIComponent(location.pathname.split('/')[2]);
+const consoleUrl = `/vm/${encodeURIComponent(name)}/console/`;
+document.title = `${name} · VoidBox`;
+$('#tabBtn').href = consoleUrl;
+let state = null, busy = false;
+
+function show(running) {
+  const fr = $('#screen');
+  if (running) {
+    if (fr.hidden || !fr.src) { fr.src = consoleUrl; fr.hidden = false; }
+    $('#off').hidden = true;
+  } else {
+    fr.hidden = true; fr.removeAttribute('src'); $('#off').hidden = false;
+  }
+  $('#stopBtn').disabled = $('#rbBtn').disabled = !running || busy;
+  $('#startBtn').disabled = busy;
+}
+
+async function poll() {
+  try {
+    const { vms } = await api('GET', '/api/vms');
+    $('#switch').innerHTML = vms.map(v =>
+      `<option value="${encodeURIComponent(v.name)}" ${v.name === name ? 'selected' : ''}>${esc(v.name)}${v.state === 'running' ? '' : ' (off)'}</option>`).join('');
+    const v = vms.find(x => x.name === name);
+    if (!v) { $('#offMsg').textContent = 'This VM no longer exists.'; $('#startBtn').hidden = true; show(false); return; }
+    $('#specs').textContent = `${v.os_label} · ${v.ram} GB · ${v.cpu} cores`;
+    $('#dot').className = 'dot ' + (busy ? 'busy' : v.state);
+    if (v.state === 'creating') { $('#offMsg').textContent = v.status; $('#startBtn').hidden = true; show(false); }
+    else { $('#startBtn').hidden = false; if (!busy) $('#offMsg').textContent = 'This VM is off.'; }
+    if (v.state !== state && v.state !== 'creating') show(v.state === 'running');
+    state = v.state;
+  } catch (e) { console.error(e); }
+}
+
+async function act(action, msg) {
+  busy = true; $('#offMsg').textContent = msg; $('#dot').className = 'dot busy';
+  show(state === 'running' && action !== 'stop');
+  try { await api('POST', `/api/vms/${encodeURIComponent(name)}/${action}`); } catch (e) { toast(e.message); }
+  busy = false; state = null;
+  if (action === 'restart') $('#screen').src = consoleUrl;
+  poll();
+}
+
+// Two clicks to shut down, instead of a browser pop-up.
+let armed = 0;
+$('#stopBtn').onclick = () => {
+  if (Date.now() - armed < 3000) return act('stop', 'Shutting down…');
+  armed = Date.now(); $('#stopBtn').textContent = 'Click again to shut down';
+  setTimeout(() => $('#stopBtn').textContent = 'Shut down', 3000);
+};
+$('#startBtn').onclick = () => act('start', 'Starting…');
+$('#rbBtn').onclick = () => act('restart', 'Restarting…');
+$('#fsBtn').onclick = () => { const w = $('#wrap'); (w.requestFullscreen || w.webkitRequestFullscreen).call(w); };
+$('#switch').onchange = e => location.href = `/vm/${e.target.value}`;
+
+poll();
+setInterval(poll, 4000);
+</script>
+</body>
+</html>

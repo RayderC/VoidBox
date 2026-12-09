@@ -1,0 +1,23 @@
+# Runtime data
+config/
+vms/
+
+# Env / secrets
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# IDE
+.idea/
+.vscode/
+
+# Claude internal
+.claude/
+
+# OS
+Thumbs.db
+.DS_Store

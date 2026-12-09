@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Profile · VoidBox</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main style="max-width:760px">
+  <h1 class="page">Your profile <small id="who"></small></h1>
+  <div class="stack">
+    <form class="panel stack" id="acct">
+      <h2>Account</h2>
+      <label class="f">Username <input name="username" autocomplete="username" required></label>
+      <div class="row">
+        <label class="f">New password <input name="new_password" type="password" autocomplete="new-password" minlength="6"
+          placeholder="leave empty to keep"></label>
+        <label class="f">Repeat new password <input name="repeat" type="password" autocomplete="new-password"></label>
+      </div>
+      <label class="f">Current password (needed to save) <input name="current_password" type="password"
+        autocomplete="current-password" required></label>
+      <div class="hint">Changing your password signs you out on every other device.</div>
+      <div class="err" id="acctErr"></div>
+      <div class="foot"><button class="btn primary" type="submit">Save changes</button></div>
+    </form>
+
+    <div class="panel stack">
+      <h2>Sign-ins</h2>
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <div class="hint" style="flex:1" id="sessInfo"></div>
+        <button class="btn danger" id="othersBtn">Sign out everywhere else</button>
+      </div>
+      <div class="tablewrap"><table>
+        <thead><tr><th>When</th><th>Result</th><th>Device</th><th>IP</th></tr></thead>
+        <tbody id="signins"></tbody>
+      </table></div>
+    </div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let me;
+async function loadSignins() {
+  const s = await api('GET', '/api/me/signins');
+  $('#sessInfo').textContent = `You're signed in on ${s.sessions} device${s.sessions === 1 ? '' : 's'} (including this one).`;
+  $('#signins').innerHTML = s.signins.map(r => `<tr>
+    <td title="${new Date(r.at * 1000).toLocaleString()}">${ago(r.at)}</td>
+    <td>${r.ok ? '<span class="ok">Signed in</span>' : '<span class="err">Wrong password</span>'}</td>
+    <td>${esc(device(r.agent))}</td><td>${esc(r.ip)}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="hint">Nothing yet.</td></tr>';
+}
+$('#acct').onsubmit = async e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(e.target));
+  $('#acctErr').textContent = '';
+  if (d.new_password !== d.repeat) { $('#acctErr').textContent = "The new passwords don't match."; return; }
+  try {
+    me = { ...me, ...(await api('POST', '/api/me', d)) };
+    e.target.current_password.value = e.target.new_password.value = e.target.repeat.value = '';
+    toast(d.new_password ? 'Password changed' : 'Saved');
+    setTimeout(() => location.reload(), 900);
+  } catch (err) { $('#acctErr').textContent = err.message; }
+};
+$('#othersBtn').onclick = async () => {
+  const r = await api('POST', '/api/me/signout-others');
+  toast(`Signed out ${r.ended} other device${r.ended === 1 ? '' : 's'}`); loadSignins();
+};
+(async () => {
+  me = await initNav('profile');
+  $('#who').innerHTML = `<span class="role ${me.role}">${me.role}</span>`;
+  $('#acct').username.value = me.username;
+  loadSignins();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+services:
+  voidbox:
+    image: rayderc/voidbox:latest
+    container_name: voidbox
+    environment:
+      VM_NETWORK: vmnet          # must match the network below
+      VM_STORAGE_HOST: /opt/vms  # host folder for VM disks (same as the left side of the /vms volume)
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /opt/vms:/vms
+      - ./config:/app/config
+    ports:
+      - "8010:8080"
+    networks:
+      - vmnet
+    restart: unless-stopped
+
+networks:
+  vmnet:
+    name: vmnet

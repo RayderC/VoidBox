@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoidBox</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1 class="page">Virtual machines <div class="spacer"></div>
+    <button class="btn primary" id="newBtn" hidden>+ New VM</button></h1>
+  <div class="stats" id="stats"></div>
+  <div id="list"></div>
+</main>
+
+<dialog id="createDlg">
+  <form id="createForm">
+    <h2>New VM</h2>
+    <label class="f">Name
+      <input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}" placeholder="e.g. gaming-win11"
+             title="lowercase letters, numbers and dashes">
+    </label>
+    <label class="f">Operating system <select name="os" id="osSel"></select></label>
+    <label class="f" id="isoRow" hidden>ISO download link
+      <input name="iso" type="url" placeholder="https://…/something.iso">
+    </label>
+    <div class="row">
+      <label class="f">RAM (GB) <input name="ram" type="number" min="1" value="4" required></label>
+      <label class="f">CPU cores <input name="cpu" type="number" min="1" value="4" required></label>
+      <label class="f">Disk (GB) <input name="disk" type="number" min="8" value="64" required></label>
+    </div>
+    <div class="row" id="winRow" hidden>
+      <label class="f">Windows username <input name="username" maxlength="20"></label>
+      <label class="f">Windows password <input name="password" type="password" autocomplete="new-password"></label>
+    </div>
+    <div class="hint" id="osHint"></div>
+    <div class="err" id="createErr"></div>
+    <div class="foot">
+      <button class="btn" type="button" data-close>Cancel</button>
+      <button class="btn primary" type="submit">Create &amp; start</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="delDlg">
+  <form id="delForm">
+    <h2>Delete <span id="delName"></span>?</h2>
+    <div class="hint">This shuts the VM off and removes it from the list.</div>
+    <label style="display:flex;gap:8px;align-items:center">
+      <input type="checkbox" id="delDisk"> Also delete its disk (everything inside the VM is lost)
+    </label>
+    <div class="err" id="delErr"></div>
+    <div class="foot">
+      <button class="btn" type="button" data-close>Cancel</button>
+      <button class="btn danger-fill" type="submit">Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/common.js"></script>
+<script>
+const gb = b => (b / 2**30).toFixed(0);
+let me, catalog = [], host = null, busy = {};
+
+function stat(k, v, pct) {
+  return `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div>` +
+    (pct != null ? `<div class="bar"><i style="width:${Math.min(100, pct)}%"></i></div>` : '') + `</div>`;
+}
+
+function render(data) {
+  host = data.host;
+  const manage = me.can.includes('manage');
+  const running = data.vms.filter(v => v.state === 'running');
+  const usedRam = running.reduce((a, v) => a + (+v.ram || 0), 0);
+  $('#stats').innerHTML =
+    stat('VMs running', `${running.length} / ${data.vms.length}`) +
+    stat('Server RAM free', `${gb(host.mem_avail)} / ${gb(host.mem_total)} GB`, 100 - host.mem_avail / host.mem_total * 100) +
+    stat('RAM given to VMs', `${usedRam} GB`) +
+    stat('VM disk space free', `${gb(host.disk_free)} GB`, 100 - host.disk_free / host.disk_total * 100);
+
+  if (!data.vms.length) {
+    $('#list').innerHTML = `<div class="empty">No VMs yet.` +
+      (manage ? `<br><br><button class="btn primary" onclick="openCreate()">+ Create your first VM</button>`
+              : `<br>Ask an admin to create one.`) + `</div>`;
+    return;
+  }
+  $('#list').innerHTML = '<div class="grid">' + data.vms.map(v => {
+    const win = v.os.startsWith('win');
+    const st = busy[v.name] ? 'busy' : v.state;
+    const label = busy[v.name] || (v.state === 'running' ? 'Running' : v.state === 'creating' ? v.status
+                  : v.state === 'error' ? v.status : 'Off');
+    const n = esc(v.name), dis = busy[v.name] ? 'disabled' : '';
+    const del = manage ? `<button class="btn danger" onclick="askDelete('${n}')" title="Delete">✕</button>` : '';
+    let acts;
+    if (v.state === 'creating') acts = `<button class="btn primary" disabled>Setting up…</button>`;
+    else if (v.state === 'error') acts = del;
+    else if (v.state === 'running') acts =
+      `<a class="btn primary" href="/vm/${n}">Open ▸</a>
+       <button class="btn" onclick="act('${n}','stop')" ${dis}>Shut down</button>${del}`;
+    else acts =
+      `<button class="btn primary" onclick="startOpen('${n}')" ${dis}>Start &amp; open ▸</button>
+       <button class="btn" onclick="act('${n}','start')" ${dis}>Start</button>${del}`;
+    return `<div class="card ${v.state}">
+      <div class="head"><div class="osicon ${win ? 'win' : 'lin'}">${win ? '⊞' : esc(v.os.slice(0, 2).toUpperCase())}</div>
+        <div style="flex:1;min-width:0"><div class="name">${n}</div><div class="sub">${esc(v.os_label)}</div></div></div>
+      <div class="specs"><span><b>${esc(v.ram)}</b> GB RAM</span><span><b>${esc(v.cpu)}</b> cores</span><span><b>${esc(v.disk)}</b> GB disk</span></div>
+      <div class="state"><span class="dot ${st}"></span>${esc(label)}</div>
+      <div class="actions">${acts}</div></div>`;
+  }).join('') + '</div>';
+}
+
+async function refresh() {
+  try { render(await api('GET', '/api/vms')); } catch (e) { if (e.message !== 'login') console.error(e); }
+}
+
+async function act(name, action) {
+  busy[name] = action === 'stop' ? 'Shutting down…' : 'Starting…';
+  refresh();
+  try { await api('POST', `/api/vms/${name}/${action}`); } catch (e) { toast(e.message); }
+  delete busy[name];
+  refresh();
+}
+async function startOpen(name) { await act(name, 'start'); location.href = `/vm/${name}`; }
+
+function openCreate() {
+  const f = $('#createForm'); f.reset(); $('#createErr').textContent = '';
+  f.username.value = me.username.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 20) || 'user';
+  if (host) { f.ram.max = Math.floor(host.mem_total / 2**30) - 2; f.cpu.max = host.cpus; }
+  osChanged(); $('#createDlg').showModal();
+}
+function osChanged() {
+  const f = $('#createForm'), o = catalog.find(c => c.id === f.os.value) || {};
+  $('#winRow').hidden = !o.windows; $('#isoRow').hidden = f.os.value !== 'custom';
+  f.iso.required = f.os.value === 'custom';
+  [f.ram.value, f.cpu.value, f.disk.value] = o.windows ? [8, 6, 128] : [4, 4, 64];
+  $('#osHint').textContent = o.windows
+    ? 'Windows downloads and installs itself (about 15–30 min). Open the VM to watch.'
+    : 'The installer downloads automatically, then you click through it in the VM screen.';
+}
+$('#newBtn').onclick = openCreate;
+$('#osSel').onchange = osChanged;
+$('#createForm').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, d = Object.fromEntries(new FormData(f));
+  const btn = f.querySelector('[type=submit]'); btn.disabled = true; $('#createErr').textContent = '';
+  try { await api('POST', '/api/vms', d); $('#createDlg').close(); toast(`Creating ${d.name}…`); refresh(); }
+  catch (err) { $('#createErr').textContent = err.message; }
+  btn.disabled = false;
+};
+
+let delTarget = null;
+function askDelete(name) {
+  delTarget = name; $('#delName').textContent = name; $('#delDisk').checked = false;
+  $('#delErr').textContent = ''; $('#delDlg').showModal();
+}
+$('#delForm').onsubmit = async e => {
+  e.preventDefault();
+  const btn = e.target.querySelector('[type=submit]'); btn.disabled = true;
+  try { await api('DELETE', `/api/vms/${delTarget}?disk=${$('#delDisk').checked ? 1 : 0}`);
+        $('#delDlg').close(); toast(`Deleted ${delTarget}`); refresh(); }
+  catch (err) { $('#delErr').textContent = err.message; }
+  btn.disabled = false;
+};
+
+(async () => {
+  me = await initNav('vms');
+  $('#newBtn').hidden = !me.can.includes('manage');
+  catalog = await api('GET', '/api/catalog');
+  $('#osSel').innerHTML = catalog.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('');
+  refresh();
+  setInterval(refresh, 4000);
+})();
+</script>
+</body>
+</html>

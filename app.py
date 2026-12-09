@@ -529,14 +529,10 @@ def use_vpn_network(spec: dict, name: str) -> None:
     spec.pop("NetworkingConfig", None)
 
 
-async def move_to_vpn(app, name: str) -> str:
-    """Recreate an existing VM's container so it runs through the VPN. The disk is kept."""
+async def rebuild_on_vpn(app, name: str, c: dict) -> None:
+    """Recreate a stopped VM's container on its VPN container's network. The disk is kept,
+    and the old container stays (renamed) until the new one exists."""
     cid = PREFIX + name
-    c = await dk(app, "GET", f"/containers/{cid}/json")
-    if (c["Config"]["Labels"] or {}).get(f"{LABEL}.vpn") == "1":
-        return f"{name}: already on the VPN"
-    if c["State"]["Running"]:
-        return f"{name}: shut it down first"
     h = c["HostConfig"]
     spec = {
         "Image": c["Config"]["Image"], "Env": c["Config"]["Env"],
@@ -546,7 +542,6 @@ async def move_to_vpn(app, name: str) -> str:
                        "RestartPolicy": {"Name": "no"}},
     }
     use_vpn_network(spec, name)
-    await create_vpn(app, name)
     old = f"{cid}-before-vpn"
     await dk(app, "POST", f"/containers/{cid}/rename", params={"name": old})
     try:
@@ -555,6 +550,36 @@ async def move_to_vpn(app, name: str) -> str:
         await dk(app, "POST", f"/containers/{old}/rename", params={"name": cid})
         raise
     await dk(app, "DELETE", f"/containers/{old}")
+
+
+async def ready_vpn(app, name: str, c: dict) -> None:
+    """Before starting a VPN VM: make sure its VPN container exists and is running, and that
+    the VM is joined to that container. Docker links them by container ID, so a VPN container
+    that was removed and made again would leave the VM unable to start."""
+    try:
+        vpn = await dk(app, "GET", f"/containers/{VPN_PREFIX}{name}/json")
+    except DockerError:
+        await create_vpn(app, name)
+        vpn = await dk(app, "GET", f"/containers/{VPN_PREFIX}{name}/json")
+    await start_vpn(app, name)
+    if c["HostConfig"]["NetworkMode"] != f"container:{vpn['Id']}" and not c["State"]["Running"]:
+        log_line(f"{name}: re-joining the VM to its VPN container")
+        await rebuild_on_vpn(app, name, c)
+
+
+def log_line(msg):
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}", flush=True)
+
+
+async def move_to_vpn(app, name: str) -> str:
+    """Recreate an existing VM's container so it runs through the VPN. The disk is kept."""
+    c = await dk(app, "GET", f"/containers/{PREFIX}{name}/json")
+    if (c["Config"]["Labels"] or {}).get(f"{LABEL}.vpn") == "1":
+        return f"{name}: already on the VPN"
+    if c["State"]["Running"]:
+        return f"{name}: shut it down first"
+    await create_vpn(app, name)
+    await rebuild_on_vpn(app, name, c)
     return f"{name}: now runs through the VPN"
 
 
@@ -674,14 +699,14 @@ async def api_action(req):
     try:
         if action == "start":
             if vpn:
-                await start_vpn(app, name)
+                await ready_vpn(app, name, info)
             await dk(app, "POST", f"/containers/{cid}/start")
         elif action == "stop":
             await dk(app, "POST", f"/containers/{cid}/stop", params={"t": "120"},
                      timeout=ClientTimeout(total=180))
         elif action == "restart":
             if vpn:  # the VM can't start if its VPN container isn't running
-                await start_vpn(app, name)
+                await ready_vpn(app, name, info)
             await dk(app, "POST", f"/containers/{cid}/restart", params={"t": "120"},
                      timeout=ClientTimeout(total=300))
         elif action == "kill":

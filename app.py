@@ -31,6 +31,8 @@ SITE_NAME = os.environ.get("SITE_NAME", "VoidBox")
 # normal network. See "VPN" below.
 VPN_FROM = os.environ.get("VM_VPN_FROM", "").strip()
 VPN_PREFIX = "vmvpn-"
+# Optional: VPN server regions for the VMs, instead of the template's SERVER_REGIONS.
+VPN_REGIONS = os.environ.get("VM_VPN_REGIONS", "").strip()
 STATIC = Path(__file__).parent / "static"
 COOKIE = "voidbox"
 LABEL = "voidbox"
@@ -452,7 +454,10 @@ async def vpn_template(app) -> tuple[str, list[str]]:
         # Port forwarding also limits the template to the servers that offer it. Keep that
         # server list (other PIA servers often don't answer) without forwarding a port.
         extra.append("PORT_FORWARD_ONLY=on")
-    return image, [e for e in env if not e.startswith("PORT_FORWARD_ONLY=")] + extra
+    if VPN_REGIONS:
+        extra.append(f"SERVER_REGIONS={VPN_REGIONS}")
+    return image, [e for e in env if not e.startswith(("PORT_FORWARD_ONLY=", "SERVER_REGIONS="))
+                   or (e.startswith("SERVER_REGIONS=") and not VPN_REGIONS)] + extra
 
 
 async def create_vpn(app, name: str) -> None:

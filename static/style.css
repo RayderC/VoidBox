@@ -186,3 +186,15 @@ dialog h2 { margin: 0; font-size: 17px; }
   .row { flex-direction: column; }
 }
 @media (prefers-reduced-motion: reduce) { body { animation: none; } * { animation: none !important; } }
+
+/* ─── Sign in with Amethyst ──────────────────────────────────────────── */
+.authbox .or { display: flex; align-items: center; gap: 10px; color: var(--text-subtle); font-size: 12px; margin: 4px 0 12px; }
+.authbox .or::before, .authbox .or::after { content: ''; flex: 1; height: 1px; background: var(--border-bright); }
+.btn.amethyst { display: flex; justify-content: center; text-decoration: none; color: var(--text);
+  border-color: var(--primary-light); box-shadow: 0 0 10px var(--primary-glow); }
+.btn.amethyst:hover { box-shadow: var(--shadow-neon); }
+.ssohead { display: flex; align-items: center; gap: 10px; }
+.badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border-bright);
+  color: var(--text-muted); letter-spacing: 0; }
+.badge.on { color: var(--success); border-color: var(--success); }
+.ssoform { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-width: 520px; }

@@ -16,6 +16,23 @@
       <tbody id="users"></tbody>
     </table></div>
   </div>
+  <div class="panel" style="margin-top:14px" id="ssoPanel">
+    <h2 class="ssohead">Sign in with Amethyst <span class="badge" id="ssoBadge">Off</span></h2>
+    <div class="hint">Adds a <b>Sign in with Amethyst</b> button to VoidBox's login page. It signs in the VoidBox
+      account with the same username as the Amethyst account, so make the accounts here first. Passwords keep working too.</div>
+    <div class="hint" id="ssoState" style="margin-top:8px"></div>
+    <form id="ssoForm" class="ssoform">
+      <input class="in" name="url" autocomplete="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true"
+        aria-label="Amethyst address" placeholder="Amethyst's address, like rayder.xyz or http://192.168.1.5:3000">
+      <input class="in" name="secret" type="password" autocomplete="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true"
+        aria-label="Shared secret" placeholder="Shared secret">
+      <div class="actions">
+        <button class="btn primary sm" type="submit">Save</button>
+        <button class="btn sm" type="button" id="ssoOff" hidden>Turn off</button>
+      </div>
+    </form>
+    <div class="err" id="ssoErr"></div>
+  </div>
   <div class="panel" style="margin-top:14px">
     <h2>Roles</h2>
     <div class="hint" style="line-height:1.8">
@@ -110,7 +127,32 @@ $('#delForm').onsubmit = async e => {
   catch (err) { $('#delErr').textContent = err.message; }
 };
 
-(async () => { me = await initNav('admin'); load(); })();
+let sso = null;
+function showSso(s) {
+  sso = s;
+  $('#ssoBadge').textContent = s.enabled ? 'On' : 'Off';
+  $('#ssoBadge').classList.toggle('on', s.enabled);
+  $('#ssoState').innerHTML = s.enabled
+    ? `On, using <b>${esc(s.url)}</b> (secret ending in ${esc(s.hint)}).${s.from_env ? ' Set on the container, so change it there.' : ''}`
+    : 'Off. In Amethyst, open the dashboard, then <b>System</b>, turn on shared login, and copy its address and secret here.';
+  $('#ssoForm').hidden = s.from_env;
+  $('#ssoOff').hidden = !s.enabled;
+  $('#ssoForm').url.placeholder = s.url || "Amethyst's address, like rayder.xyz or http://192.168.1.5:3000";
+}
+$('#ssoForm').onsubmit = async e => {
+  e.preventDefault(); $('#ssoErr').textContent = '';
+  const f = e.target;
+  try {
+    showSso(await api('PUT', '/api/admin/sso', { url: f.url.value || sso.url, secret: f.secret.value }));
+    f.reset(); toast('Saved. The login page now has the button.');
+  } catch (err) { $('#ssoErr').textContent = err.message; }
+};
+$('#ssoOff').onclick = async () => {
+  try { showSso(await api('PUT', '/api/admin/sso', { off: true })); toast('Turned off'); }
+  catch (err) { $('#ssoErr').textContent = err.message; }
+};
+
+(async () => { me = await initNav('admin'); load(); showSso(await api('GET', '/api/admin/sso')); })();
 </script>
 </body>
 </html>

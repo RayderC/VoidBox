@@ -9,13 +9,16 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 from aiohttp import ClientSession, ClientTimeout, UnixConnector, WSMsgType, web
 
+import sso
 import store
 
 VERSION = "1.0.0"
@@ -86,7 +89,7 @@ def is_local(req) -> bool:
 # ---------------------------------------------------------------- auth
 
 PUBLIC = {"/login", "/setup", "/style.css", "/common.js", "/favicon.svg",
-          "/api/auth/login", "/api/auth/setup"}
+          "/api/auth/login", "/api/auth/setup", "/api/sso", "/api/sso/callback"}
 
 
 @web.middleware
@@ -170,6 +173,84 @@ async def api_setup(req):
     resp = web.json_response({"ok": True})
     set_login_cookie(req, resp, u["id"])
     return resp
+
+
+# ---------------------------------------------------------------- Sign in with Amethyst
+
+SSO_COOKIE = "voidbox_sso_state"
+
+
+def redirect(to: str) -> web.Response:
+    return web.Response(status=302, headers={"Location": to})
+
+
+async def api_sso(req):
+    """GET /api/sso: {enabled}, for the login page. GET /api/sso?start=1: off to Amethyst."""
+    cfg = sso.config()
+    if not req.query.get("start"):
+        return web.json_response({"enabled": bool(cfg)})
+    if not cfg:
+        return redirect("/login?sso_error=" + quote("Sign in with Amethyst isn't set up here."))
+    origin = sso.origin_from(req)
+    state = secrets.token_urlsafe(24)
+    q = urlencode({"app": sso.APP, "return": f"{origin}/api/sso/callback", "state": state})
+    resp = redirect(f"{cfg['url']}/sso?{q}")
+    resp.set_cookie(SSO_COOKIE, state, max_age=600, httponly=True, samesite="Lax", path="/api/sso",
+                    secure=origin.startswith("https:"))
+    return resp
+
+
+async def api_sso_callback(req):
+    """Amethyst sends the browser back here with a signed pass."""
+    def fail(msg):
+        log(req, f"Amethyst sign-in refused: {msg}")
+        r = redirect("/login?sso_error=" + quote(msg))
+        r.del_cookie(SSO_COOKIE, path="/api/sso")
+        return r
+
+    cfg = sso.config()
+    if not cfg:
+        return fail("Sign in with Amethyst isn't set up here.")
+    cookie = req.cookies.get(SSO_COOKIE, "")
+    if not cookie or not secrets.compare_digest(cookie, req.query.get("state", "")):
+        return fail("That sign-in didn't start here. Try again.")
+    try:
+        sub = sso.verify_pass(cfg["secret"], req.query.get("token"),
+                              aud=sso.origin_from(req), nonce=cookie)["sub"]
+    except ValueError as e:
+        return fail(str(e))
+    u = store.find_user(sub)
+    agent = req.headers.get("User-Agent", "")
+    if not u:
+        store.record_signin(sub, None, False, client_ip(req), agent)
+        return fail(f'There\'s no VoidBox account named "{sub}". Ask an admin to make one with that name.')
+    store.record_signin(u["username"], u["id"], True, client_ip(req), agent)
+    resp = redirect("/")
+    set_login_cookie(req, resp, u["id"])
+    resp.del_cookie(SSO_COOKIE, path="/api/sso")
+    return resp
+
+
+async def api_admin_sso(req):
+    need(req, "users")
+    return web.json_response(sso.status())
+
+
+async def api_admin_sso_save(req):
+    """{url, secret} turns it on; {off: true} turns it off."""
+    need(req, "users")
+    d = await req.json()
+    if d.get("off"):
+        store.set_settings(sso_url=None, sso_secret=None)
+        return web.json_response(sso.status())
+    url = sso.amethyst_origin(d.get("url"))
+    if not url:
+        return jerr("Put in Amethyst's address, like rayder.xyz or http://192.168.1.5:3000")
+    secret = str(d.get("secret") or "").strip()
+    if not sso.is_good_secret(secret):
+        return jerr("Paste the whole shared secret from Amethyst (Dashboard → System).")
+    store.set_settings(sso_url=url, sso_secret=secret)
+    return web.json_response(sso.status())
 
 
 # ---------------------------------------------------------------- profile
@@ -612,6 +693,10 @@ def build():
     r.add_post("/api/auth/logout", api_logout)
     r.add_get("/api/auth/setup", api_setup_get)
     r.add_post("/api/auth/setup", api_setup)
+    r.add_get("/api/sso", api_sso)
+    r.add_get("/api/sso/callback", api_sso_callback)
+    r.add_get("/api/admin/sso", api_admin_sso)
+    r.add_put("/api/admin/sso", api_admin_sso_save)
     r.add_get("/api/me", api_me)
     r.add_post("/api/me", api_me_update)
     r.add_get("/api/me/signins", api_me_signins)

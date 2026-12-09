@@ -29,7 +29,7 @@ def _now() -> int:
 
 
 def _empty() -> dict:
-    return {"users": [], "nextUserId": 1, "sessions": {}, "signIns": []}
+    return {"users": [], "nextUserId": 1, "sessions": {}, "signIns": [], "settings": {}}
 
 
 def _read() -> dict:
@@ -179,6 +179,25 @@ def delete_user(uid: int) -> None:
 
 def _other_admin(data: dict, uid: int) -> bool:
     return any(x["role"] == "admin" and x["id"] != uid for x in data["users"])
+
+
+# ---------------------------------------------------------------- settings
+
+def get_setting(key: str):
+    with _lock:
+        return _read()["settings"].get(key)
+
+
+def set_settings(**values) -> None:
+    """None removes a setting."""
+    with _lock:
+        data = _read()
+        for k, v in values.items():
+            if v is None:
+                data["settings"].pop(k, None)
+            else:
+                data["settings"][k] = v
+        _write(data)
 
 
 # ---------------------------------------------------------------- sessions

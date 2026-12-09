@@ -15,10 +15,18 @@
     <label class="f">Password <input name="password" type="password" autocomplete="current-password" required></label>
     <div class="err" id="err"></div>
     <button class="btn primary" type="submit">Sign in</button>
+    <div id="ssoBox" hidden>
+      <div class="or"><span>or</span></div>
+      <a class="btn amethyst" href="/api/sso?start=1">Sign in with Amethyst</a>
+    </div>
   </form>
 </div>
 <script src="/common.js"></script>
 <script>
+const ssoErr = new URLSearchParams(location.search).get('sso_error');
+if (ssoErr) { $('#err').textContent = ssoErr; history.replaceState(null, '', '/login'); }
+fetch('/api/sso').then(r => r.json()).then(j => { $('#ssoBox').hidden = !j.enabled; }).catch(() => {});
+
 $('#f').onsubmit = async e => {
   e.preventDefault();
   const btn = e.target.querySelector('button'); btn.disabled = true; $('#err').textContent = '';

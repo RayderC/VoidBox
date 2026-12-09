@@ -2,7 +2,7 @@ FROM python:3.12-alpine
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py store.py ./
+COPY app.py store.py sso.py ./
 COPY static ./static
 ENV PORT=8080 CONFIG_DIR=/app/config VM_STORAGE=/vms
 VOLUME ["/app/config"]

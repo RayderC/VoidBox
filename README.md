@@ -27,6 +27,7 @@ A self-hosted web manager for virtual machines with a cyberpunk look. Create Win
   - **user**: open, start, restart and shut down VMs
 - **Admin page** at `/admin` to add, edit and delete accounts, reset passwords and sign people out
 - **Profile page.** Change your username and password, see recent sign-ins and wrong-password tries, and use **Sign out everywhere else**
+- **Sign in with Amethyst.** An optional button on the login page that signs you in with your [Amethyst](https://github.com/RayderC/Amethyst) account
 - **First-time setup.** With no accounts, VoidBox shows a page to create the admin. It only works from your home network, so nobody can claim it through a tunnel
 - **Backups.** Accounts live in `config/data.json`, and a copy goes to `config/backups` once a day (the last 7 are kept)
 
@@ -93,6 +94,8 @@ docker exec -e PW='new-password' voidbox python app.py passwd yourname
 | `CONFIG_DIR` | `/app/config` | Where accounts, sessions and backups are kept |
 | `SITE_NAME` | `VoidBox` | Name shown in the top bar |
 | `PORT` | `8080` | Port VoidBox listens on inside the container |
+| `AMETHYST_URL` | | Amethyst's address, for Sign in with Amethyst (or set it on the Admin page) |
+| `AMETHYST_SSO_SECRET` | | Amethyst's shared login secret (Dashboard → System) |
 
 ## Volumes
 
@@ -110,6 +113,14 @@ docker exec -e PW='new-password' voidbox python app.py passwd yourname
 2. Under **Access → Applications**, add a self-hosted application for that hostname with a policy that only allows your email.
 
 VoidBox has its own sign-in, but it controls Docker on your server, so keep Cloudflare Access in front of it as a second lock.
+
+---
+
+## Sign in with Amethyst (optional)
+
+If you run [Amethyst](https://github.com/RayderC/Amethyst), people can sign in here with their Amethyst account. In Amethyst, open **Dashboard → System** and turn on shared login. Then on VoidBox's **Admin** page, under **Sign in with Amethyst**, put in Amethyst's address and paste the shared secret. The login page gets a **Sign in with Amethyst** button.
+
+It signs in the VoidBox account with the same username as the Amethyst one, so create the accounts here first (that's also where their role comes from). Passwords keep working. You can also set `AMETHYST_URL` and `AMETHYST_SSO_SECRET` on the container instead.
 
 ---
 

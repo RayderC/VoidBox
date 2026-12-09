@@ -488,8 +488,9 @@ async def stop_vpn(app, name: str) -> None:
 
 def use_vpn_network(spec: dict, name: str) -> None:
     """Point a VM spec at its VPN container's network, with user-mode networking."""
-    env = [e for e in spec["Env"] if not e.startswith("NETWORK=")]
-    spec["Env"] = env + ["NETWORK=passt"]
+    # No dnsmasq: passt passes the guest's DNS to the VPN container's own (encrypted) resolver.
+    env = [e for e in spec["Env"] if not e.startswith(("NETWORK=", "DNSMASQ_DISABLE="))]
+    spec["Env"] = env + ["NETWORK=passt", "DNSMASQ_DISABLE=Y"]
     spec["Labels"][f"{LABEL}.vpn"] = "1"
     spec["HostConfig"]["NetworkMode"] = f"container:{VPN_PREFIX}{name}"
     spec.pop("NetworkingConfig", None)

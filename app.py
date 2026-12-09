@@ -519,11 +519,21 @@ async def stop_vpn(app, name: str) -> None:
         pass
 
 
+VPN_VM_ENV = {
+    "NETWORK": "passt",
+    # No dnsmasq: passt passes the guest's DNS to the VPN container's own (encrypted) resolver.
+    "DNSMASQ_DISABLE": "Y",
+    # Once the VPN is up, the VM script would otherwise take the tunnel for its network card
+    # and stop with "does not support host mode networking". passt still sends everything
+    # by the routing table, which is the tunnel.
+    "DEV": "eth0",
+}
+
+
 def use_vpn_network(spec: dict, name: str) -> None:
     """Point a VM spec at its VPN container's network, with user-mode networking."""
-    # No dnsmasq: passt passes the guest's DNS to the VPN container's own (encrypted) resolver.
-    env = [e for e in spec["Env"] if not e.startswith(("NETWORK=", "DNSMASQ_DISABLE="))]
-    spec["Env"] = env + ["NETWORK=passt", "DNSMASQ_DISABLE=Y"]
+    spec["Env"] = [e for e in spec["Env"] if not e.startswith(tuple(k + "=" for k in VPN_VM_ENV))]
+    spec["Env"] += [f"{k}={v}" for k, v in VPN_VM_ENV.items()]
     spec["Labels"][f"{LABEL}.vpn"] = "1"
     spec["HostConfig"]["NetworkMode"] = f"container:{VPN_PREFIX}{name}"
     spec.pop("NetworkingConfig", None)
@@ -562,7 +572,9 @@ async def ready_vpn(app, name: str, c: dict) -> None:
         await create_vpn(app, name)
         vpn = await dk(app, "GET", f"/containers/{VPN_PREFIX}{name}/json")
     await start_vpn(app, name)
-    if c["HostConfig"]["NetworkMode"] != f"container:{vpn['Id']}" and not c["State"]["Running"]:
+    stale = (c["HostConfig"]["NetworkMode"] != f"container:{vpn['Id']}"
+             or not all(f"{k}={v}" in (c["Config"]["Env"] or []) for k, v in VPN_VM_ENV.items()))
+    if stale and not c["State"]["Running"]:
         log_line(f"{name}: re-joining the VM to its VPN container")
         await rebuild_on_vpn(app, name, c)
 

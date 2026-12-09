@@ -59,6 +59,10 @@ pending: dict[str, dict] = {}  # VMs whose image is still downloading
 failures: dict[str, list[float]] = {}  # sign-in failures per IP
 
 
+def log(req, msg):
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {client_ip(req)} {req.method} {req.path}: {msg}", flush=True)
+
+
 def jerr(msg, code=400):
     return web.json_response({"error": msg}, status=code)
 
@@ -91,6 +95,8 @@ async def auth(req: web.Request, handler):
         return await handler(req)
     found = store.session_user(req.cookies.get(COOKIE))
     if not found:
+        if "/console/" in req.path:
+            log(req, "screen request without a valid sign-in -> login")
         if req.path.startswith("/api/"):
             return jerr("Please sign in.", 401)
         if not store.has_users():
@@ -478,7 +484,11 @@ async def api_delete(req):
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
        "trailers", "transfer-encoding", "upgrade", "content-encoding", "content-length",
-       "host", "cookie", "accept-encoding"}
+       "host", "cookie", "accept-encoding",
+       # The VM serves its boot-progress page and the screen page at the same URL, and
+       # answers "not modified" when the browser asks about its cached boot page. The
+       # browser then shows the old boot page forever, so never let it revalidate.
+       "if-none-match", "if-modified-since", "etag", "last-modified"}
 
 STARTING_PAGE = (
     "<body style='background:#0a0a12;color:#8892a4;font:15px monospace;display:grid;"
@@ -500,10 +510,16 @@ async def console(req):
         protos = [p.strip() for p in req.headers.get("Sec-WebSocket-Protocol", "").split(",") if p.strip()]
         try:
             up = await sess.ws_connect("ws://" + base, protocols=protos, max_msg_size=0)
-        except Exception:
+        except Exception as e:
+            log(req, f"VM screen not reachable: {e!r}")
             raise web.HTTPBadGateway(text="VM screen not reachable")
         down = web.WebSocketResponse(protocols=[up.protocol] if up.protocol else (), max_msg_size=0)
-        await down.prepare(req)
+        try:
+            await down.prepare(req)
+        except Exception as e:
+            log(req, f"browser websocket handshake failed: {e!r} headers={dict(req.headers)!r}"[:600])
+            await up.close()
+            raise
 
         async def pump(src, dst):
             async for m in src:
@@ -530,6 +546,8 @@ async def console(req):
                                 allow_redirects=False, timeout=ClientTimeout(total=60)) as r:
             body = await r.read()
             out = {k: v for k, v in r.headers.items() if k.lower() not in HOP}
+            if r.content_type == "text/html" or tail in ("", "msg.html"):
+                out["Cache-Control"] = "no-store"
             return web.Response(status=r.status, body=body, headers=out)
     except Exception:
         return web.Response(status=502, content_type="text/html", text=STARTING_PAGE)
@@ -637,4 +655,10 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         cli(sys.argv[1:])
     else:
-        web.run_app(build(), port=PORT, access_log=None)
+        # ACCESS_LOG=1 logs every request, for troubleshooting.
+        if os.environ.get("ACCESS_LOG") == "1":
+            import logging
+            logging.basicConfig(level=logging.INFO, format="%(message)s")
+            web.run_app(build(), port=PORT, access_log_format='%t %a "%r" %s %b "%{User-Agent}i"')
+        else:
+            web.run_app(build(), port=PORT, access_log=None)

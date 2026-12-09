@@ -104,7 +104,7 @@ function render(data) {
        <button class="btn" onclick="act('${n}','start')" ${dis}>Start</button>${del}`;
     return `<div class="card ${v.state}">
       <div class="head"><div class="osicon ${win ? 'win' : 'lin'}">${win ? '⊞' : esc(v.os.slice(0, 2).toUpperCase())}</div>
-        <div style="flex:1;min-width:0"><div class="name">${n}</div><div class="sub">${esc(v.os_label)}</div></div></div>
+        <div style="flex:1;min-width:0"><div class="name">${n}</div><div class="sub">${esc(v.os_label)}${v.vpn ? ' · <span class="vpntag" title="All its traffic goes through the VPN">via VPN</span>' : ''}</div></div></div>
       <div class="specs"><span><b>${esc(v.ram)}</b> GB RAM</span><span><b>${esc(v.cpu)}</b> cores</span><span><b>${esc(v.disk)}</b> GB disk</span></div>
       <div class="state"><span class="dot ${st}"></span>${esc(label)}</div>
       <div class="actions">${acts}</div></div>`;

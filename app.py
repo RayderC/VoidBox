@@ -27,6 +27,10 @@ NETWORK = os.environ.get("VM_NETWORK", "vmnet")
 STORAGE_HOST = os.environ.get("VM_STORAGE_HOST", "/opt/vms").rstrip("/")
 STORAGE_LOCAL = Path(os.environ.get("VM_STORAGE", "/vms"))
 SITE_NAME = os.environ.get("SITE_NAME", "VoidBox")
+# A gluetun container whose VPN settings each VM's own VPN copies. Empty = VMs use the
+# normal network. See "VPN" below.
+VPN_FROM = os.environ.get("VM_VPN_FROM", "").strip()
+VPN_PREFIX = "vmvpn-"
 STATIC = Path(__file__).parent / "static"
 COOKIE = "voidbox"
 LABEL = "voidbox"
@@ -404,6 +408,7 @@ def vm_view(c):
         "disk": lab.get(f"{LABEL}.disk"), "created": lab.get(f"{LABEL}.created"),
         "created_by": lab.get(f"{LABEL}.by", ""),
         "state": c["State"], "status": c["Status"],
+        "vpn": lab.get(f"{LABEL}.vpn") == "1",
     }
 
 
@@ -415,6 +420,108 @@ async def list_vms(app):
     vms += [p for n, p in pending.items() if n not in names]
     vms.sort(key=lambda v: v["name"])
     return vms
+
+
+# ---------------------------------------------------------------- VPN
+#
+# With VM_VPN_FROM set, every VM gets its own gluetun container (vmvpn-<name>) with the
+# same VPN account and servers as that container, and the VM shares its network. All the
+# VM's traffic then leaves through the VPN, and if the VPN is down the VM has no internet
+# rather than using the home connection. The VM uses user-mode networking (passt), so its
+# connections are ordinary sockets that gluetun's firewall routes into the tunnel.
+#
+# Each VM needs its own: every VM serves its screen on port 8006, so two can't share one
+# network. The VPN container answers to vm-<name> on VM_NETWORK, so the screen proxy is
+# unchanged. Port forwarding is left off (only the arr stack's VPN needs it).
+
+VPN_SKIP = ("VPN_PORT_FORWARDING", "FIREWALL_INPUT_PORTS", "FIREWALL_VPN_INPUT_PORTS")
+
+
+async def vpn_template(app) -> tuple[str, list[str]]:
+    """The image and VPN settings of VM_VPN_FROM: the env it sets beyond the image's own defaults."""
+    c = await dk(app, "GET", f"/containers/{VPN_FROM}/json")
+    image = c["Config"]["Image"]
+    try:
+        defaults = set((await dk(app, "GET", f"/images/{image}/json"))["Config"]["Env"] or [])
+    except DockerError:
+        defaults = set()
+    env = [e for e in c["Config"]["Env"] or []
+           if e not in defaults and not e.split("=", 1)[0].startswith(VPN_SKIP)]
+    return image, env + ["VPN_PORT_FORWARDING=off", "FIREWALL_INPUT_PORTS=8006"]
+
+
+async def create_vpn(app, name: str) -> None:
+    image, env = await vpn_template(app)
+    try:
+        await dk(app, "DELETE", f"/containers/{VPN_PREFIX}{name}", params={"force": "1"})
+    except DockerError:
+        pass
+    spec = {
+        "Image": image, "Env": env,
+        "Labels": {f"{LABEL}.vpnfor": name},
+        "HostConfig": {
+            "CapAdd": ["NET_ADMIN"],
+            "Devices": [{"PathOnHost": "/dev/net/tun", "PathInContainer": "/dev/net/tun",
+                         "CgroupPermissions": "rwm"}],
+            "NetworkMode": NETWORK,
+            "RestartPolicy": {"Name": "no"},
+        },
+        "NetworkingConfig": {"EndpointsConfig": {NETWORK: {"Aliases": [PREFIX + name]}}},
+    }
+    await dk(app, "POST", "/containers/create", params={"name": VPN_PREFIX + name}, json=spec)
+
+
+async def start_vpn(app, name: str) -> None:
+    try:
+        await dk(app, "POST", f"/containers/{VPN_PREFIX}{name}/start")
+    except DockerError as e:
+        if "already started" not in str(e):
+            raise
+
+
+async def stop_vpn(app, name: str) -> None:
+    try:
+        await dk(app, "POST", f"/containers/{VPN_PREFIX}{name}/stop", params={"t": "10"})
+    except DockerError:
+        pass
+
+
+def use_vpn_network(spec: dict, name: str) -> None:
+    """Point a VM spec at its VPN container's network, with user-mode networking."""
+    env = [e for e in spec["Env"] if not e.startswith("NETWORK=")]
+    spec["Env"] = env + ["NETWORK=passt"]
+    spec["Labels"][f"{LABEL}.vpn"] = "1"
+    spec["HostConfig"]["NetworkMode"] = f"container:{VPN_PREFIX}{name}"
+    spec.pop("NetworkingConfig", None)
+
+
+async def move_to_vpn(app, name: str) -> str:
+    """Recreate an existing VM's container so it runs through the VPN. The disk is kept."""
+    cid = PREFIX + name
+    c = await dk(app, "GET", f"/containers/{cid}/json")
+    if (c["Config"]["Labels"] or {}).get(f"{LABEL}.vpn") == "1":
+        return f"{name}: already on the VPN"
+    if c["State"]["Running"]:
+        return f"{name}: shut it down first"
+    h = c["HostConfig"]
+    spec = {
+        "Image": c["Config"]["Image"], "Env": c["Config"]["Env"],
+        "StopTimeout": c["Config"].get("StopTimeout") or 120,
+        "Labels": dict(c["Config"]["Labels"] or {}),
+        "HostConfig": {"Binds": h.get("Binds"), "Devices": h.get("Devices"), "CapAdd": h.get("CapAdd"),
+                       "RestartPolicy": {"Name": "no"}},
+    }
+    use_vpn_network(spec, name)
+    await create_vpn(app, name)
+    old = f"{cid}-before-vpn"
+    await dk(app, "POST", f"/containers/{cid}/rename", params={"name": old})
+    try:
+        await dk(app, "POST", "/containers/create", params={"name": cid}, json=spec)
+    except DockerError:
+        await dk(app, "POST", f"/containers/{old}/rename", params={"name": cid})
+        raise
+    await dk(app, "DELETE", f"/containers/{old}")
+    return f"{name}: now runs through the VPN"
 
 
 # ---------------------------------------------------------------- VM API
@@ -491,11 +598,13 @@ async def api_create(req):
             "RestartPolicy": {"Name": "no"},
         },
     }
+    if VPN_FROM:
+        use_vpn_network(spec, name)
     (STORAGE_LOCAL / name).mkdir(parents=True, exist_ok=True)
     pending[name] = {"name": name, "os": osid, "os_label": label, "ram": str(ram),
                      "cpu": str(cpu), "disk": str(disk), "created": today,
                      "created_by": req["user"]["username"],
-                     "state": "creating", "status": "Downloading VM software…"}
+                     "state": "creating", "status": "Downloading VM software…", "vpn": bool(VPN_FROM)}
     task = asyncio.create_task(finish_create(req.app, name, image, spec))
     req.app["tasks"].add(task)
     task.add_done_callback(req.app["tasks"].discard)
@@ -506,6 +615,9 @@ async def finish_create(app, name, image, spec):
     try:
         await ensure_image(app, image)
         pending[name]["status"] = "Starting…"
+        if VPN_FROM:
+            await create_vpn(app, name)
+            await start_vpn(app, name)
         await dk(app, "POST", "/containers/create", params={"name": PREFIX + name}, json=spec)
         await dk(app, "POST", f"/containers/{PREFIX}{name}/start")
         pending.pop(name, None)
@@ -519,23 +631,34 @@ async def api_action(req):
     if not NAME_RE.match(name):
         return jerr("Bad name.")
     cid = PREFIX + name
+    app = req.app
+    try:
+        info = await dk(app, "GET", f"/containers/{cid}/json")
+    except DockerError as e:
+        return jerr(str(e))
+    vpn = (info["Config"]["Labels"] or {}).get(f"{LABEL}.vpn") == "1"
     try:
         if action == "start":
-            await dk(req.app, "POST", f"/containers/{cid}/start")
+            if vpn:
+                await start_vpn(app, name)
+            await dk(app, "POST", f"/containers/{cid}/start")
         elif action == "stop":
-            await dk(req.app, "POST", f"/containers/{cid}/stop", params={"t": "120"},
+            await dk(app, "POST", f"/containers/{cid}/stop", params={"t": "120"},
                      timeout=ClientTimeout(total=180))
         elif action == "restart":
-            await dk(req.app, "POST", f"/containers/{cid}/restart", params={"t": "120"},
+            if vpn:  # the VM can't start if its VPN container isn't running
+                await start_vpn(app, name)
+            await dk(app, "POST", f"/containers/{cid}/restart", params={"t": "120"},
                      timeout=ClientTimeout(total=300))
         elif action == "kill":
-            await dk(req.app, "POST", f"/containers/{cid}/kill")
+            await dk(app, "POST", f"/containers/{cid}/kill")
         else:
             return jerr("Unknown action.")
     except DockerError as e:
-        if "already started" in str(e) or "is not running" in str(e):
-            return web.json_response({"ok": True})
-        return jerr(str(e))
+        if not ("already started" in str(e) or "is not running" in str(e)):
+            return jerr(str(e))
+    if vpn and action in ("stop", "kill"):
+        await stop_vpn(app, name)
     return web.json_response({"ok": True})
 
 
@@ -554,6 +677,10 @@ async def api_delete(req):
         except DockerError as e:
             if "No such container" not in str(e):
                 return jerr(str(e))
+    try:
+        await dk(req.app, "DELETE", f"/containers/{VPN_PREFIX}{name}", params={"force": "1"})
+    except DockerError:
+        pass
     if req.query.get("disk") == "1":
         target = (STORAGE_LOCAL / name).resolve()
         if target.parent == STORAGE_LOCAL.resolve() and target.is_dir():
@@ -720,7 +847,8 @@ def build():
 
 def cli(args):
     """docker exec -it -e PW=... voidbox python app.py adduser <name> [admin|mod|user]
-    docker exec -it -e PW=... voidbox python app.py passwd <name>"""
+    docker exec -it -e PW=... voidbox python app.py passwd <name>
+    docker exec voidbox python app.py vpn <vm-name>   (move a shut-down VM onto the VPN)"""
     pw = os.environ.get("PW", "")
     if len(args) >= 2 and args[0] == "adduser":
         u = store.create_user(args[1], pw, args[2] if len(args) > 2 else "user")
@@ -732,6 +860,18 @@ def cli(args):
         store.update_user(u["id"], password=pw)
         store.end_sessions(u["id"])
         print(f"password changed for {u['username']}")
+    elif len(args) == 2 and args[0] == "vpn":
+        if not VPN_FROM:
+            sys.exit("set VM_VPN_FROM on the voidbox container first")
+
+        async def run():
+            app = {"docker": ClientSession(connector=UnixConnector(path="/var/run/docker.sock"),
+                                           timeout=ClientTimeout(total=120))}
+            try:
+                print(await move_to_vpn(app, args[1]))
+            finally:
+                await app["docker"].close()
+        asyncio.run(run())
     else:
         sys.exit(cli.__doc__)
 

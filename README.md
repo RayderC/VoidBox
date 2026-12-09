@@ -94,6 +94,7 @@ docker exec -e PW='new-password' voidbox python app.py passwd yourname
 | `CONFIG_DIR` | `/app/config` | Where accounts, sessions and backups are kept |
 | `SITE_NAME` | `VoidBox` | Name shown in the top bar |
 | `PORT` | `8080` | Port VoidBox listens on inside the container |
+| `VM_VPN_FROM` | | Name of a [gluetun](https://github.com/qdm12/gluetun) container. Each VM then gets its own VPN container with the same VPN account and servers, and all the VM's traffic goes through it. If the VPN is down, the VM has no internet |
 | `AMETHYST_URL` | | Amethyst's address, for Sign in with Amethyst (or set it on the Admin page) |
 | `AMETHYST_SSO_SECRET` | | Amethyst's shared login secret (Dashboard → System) |
 

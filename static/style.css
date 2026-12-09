@@ -198,3 +198,4 @@ dialog h2 { margin: 0; font-size: 17px; }
   color: var(--text-muted); letter-spacing: 0; }
 .badge.on { color: var(--success); border-color: var(--success); }
 .ssoform { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-width: 520px; }
+.vpntag { color: var(--accent-cyan); }

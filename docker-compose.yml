@@ -5,6 +5,7 @@ services:
     environment:
       VM_NETWORK: vmnet          # must match the network below
       VM_STORAGE_HOST: /opt/vms  # host folder for VM disks (same as the left side of the /vms volume)
+      # VM_VPN_FROM: vpn         # optional: send each VM's traffic through a VPN with this gluetun container's settings
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /opt/vms:/vms

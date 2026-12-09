@@ -447,7 +447,12 @@ async def vpn_template(app) -> tuple[str, list[str]]:
         defaults = set()
     env = [e for e in c["Config"]["Env"] or []
            if e not in defaults and not e.split("=", 1)[0].startswith(VPN_SKIP)]
-    return image, env + ["VPN_PORT_FORWARDING=off", "FIREWALL_INPUT_PORTS=8006"]
+    extra = ["VPN_PORT_FORWARDING=off", "FIREWALL_INPUT_PORTS=8006"]
+    if any(e.startswith("VPN_PORT_FORWARDING=on") for e in c["Config"]["Env"] or []):
+        # Port forwarding also limits the template to the servers that offer it. Keep that
+        # server list (other PIA servers often don't answer) without forwarding a port.
+        extra.append("PORT_FORWARD_ONLY=on")
+    return image, [e for e in env if not e.startswith("PORT_FORWARD_ONLY=")] + extra
 
 
 async def create_vpn(app, name: str) -> None:

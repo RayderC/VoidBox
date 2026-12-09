@@ -481,7 +481,30 @@ async def create_vpn(app, name: str) -> None:
     await dk(app, "POST", "/containers/create", params={"name": VPN_PREFIX + name}, json=spec)
 
 
+async def copy_server_list(app, name: str) -> None:
+    """Give the VM's VPN the template's up-to-date server list. The one built into the
+    gluetun image goes stale, and old servers just don't answer."""
+    src = (await dk(app, "GET", f"/containers/{VPN_FROM}/json"))["Config"]["Env"] or []
+    path = next((e.split("=", 1)[1] for e in src if e.startswith("STORAGE_FILEPATH=")), "/gluetun/servers.json")
+    async with app["docker"].get(f"http://docker/containers/{VPN_FROM}/archive", params={"path": path}) as r:
+        if r.status != 200:
+            print(f"VPN server list not copied ({r.status}); {name} uses the built-in one", flush=True)
+            return
+        tar = await r.read()
+    async with app["docker"].put(f"http://docker/containers/{VPN_PREFIX}{name}/archive",
+                                 params={"path": os.path.dirname(path)}, data=tar,
+                                 headers={"Content-Type": "application/x-tar"}) as r:
+        if r.status != 200:
+            print(f"VPN server list not copied into {name} ({r.status})", flush=True)
+
+
 async def start_vpn(app, name: str) -> None:
+    try:
+        c = await dk(app, "GET", f"/containers/{VPN_PREFIX}{name}/json")
+        if not c["State"]["Running"]:
+            await copy_server_list(app, name)
+    except DockerError:
+        pass
     try:
         await dk(app, "POST", f"/containers/{VPN_PREFIX}{name}/start")
     except DockerError as e:

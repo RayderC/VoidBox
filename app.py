@@ -539,27 +539,44 @@ def use_vpn_network(spec: dict, name: str) -> None:
     spec.pop("NetworkingConfig", None)
 
 
-async def rebuild_on_vpn(app, name: str, c: dict) -> None:
-    """Recreate a stopped VM's container on its VPN container's network. The disk is kept,
-    and the old container stays (renamed) until the new one exists."""
-    cid = PREFIX + name
+def use_plain_network(spec: dict) -> None:
+    """Undo use_vpn_network: back on VM_NETWORK with the VM's normal networking."""
+    spec["Env"] = [e for e in spec["Env"] if not e.startswith(tuple(k + "=" for k in VPN_VM_ENV))]
+    spec["Labels"].pop(f"{LABEL}.vpn", None)
+    spec["HostConfig"]["NetworkMode"] = NETWORK
+
+
+def spec_from(c: dict) -> dict:
+    """A create spec that makes the same VM container again (same disk, image and settings)."""
     h = c["HostConfig"]
-    spec = {
-        "Image": c["Config"]["Image"], "Env": c["Config"]["Env"],
+    return {
+        "Image": c["Config"]["Image"], "Env": list(c["Config"]["Env"] or []),
         "StopTimeout": c["Config"].get("StopTimeout") or 120,
         "Labels": dict(c["Config"]["Labels"] or {}),
-        "HostConfig": {"Binds": h.get("Binds"), "Devices": h.get("Devices"), "CapAdd": h.get("CapAdd"),
+        "HostConfig": {"Binds": list(h.get("Binds") or []), "Devices": h.get("Devices"),
+                       "CapAdd": h.get("CapAdd"), "NetworkMode": h.get("NetworkMode") or NETWORK,
                        "RestartPolicy": {"Name": "no"}},
     }
-    use_vpn_network(spec, name)
-    old = f"{cid}-before-vpn"
+
+
+async def replace_container(app, cid: str, new_cid: str, spec: dict) -> None:
+    """Swap a stopped container for one made from spec. The old one stays (renamed) until
+    the new one exists, and comes back if making the new one fails."""
+    old = f"{cid}-old"
     await dk(app, "POST", f"/containers/{cid}/rename", params={"name": old})
     try:
-        await dk(app, "POST", "/containers/create", params={"name": cid}, json=spec)
+        await dk(app, "POST", "/containers/create", params={"name": new_cid}, json=spec)
     except DockerError:
         await dk(app, "POST", f"/containers/{old}/rename", params={"name": cid})
         raise
     await dk(app, "DELETE", f"/containers/{old}")
+
+
+async def rebuild_on_vpn(app, name: str, c: dict) -> None:
+    """Recreate a stopped VM's container on its VPN container's network. The disk is kept."""
+    spec = spec_from(c)
+    use_vpn_network(spec, name)
+    await replace_container(app, PREFIX + name, PREFIX + name, spec)
 
 
 async def ready_vpn(app, name: str, c: dict) -> None:
@@ -759,6 +776,228 @@ async def api_delete(req):
     return web.json_response({"ok": True})
 
 
+# ---------------------------------------------------------------- VM settings
+#
+# Settings change only while the VM is off: the container is made again with the new
+# settings, on the same disk. dockur grows a disk image when DISK_SIZE goes up (it refuses
+# to shrink one). Extra disks are DISK<n>_SIZE with their files in <vm folder>/disk<n>,
+# mounted at /storage<n>, which is where dockur looks for them.
+
+EXTRA = (2, 3, 4)
+
+
+def env_get(env: list, key: str):
+    p = key + "="
+    return next((e[len(p):] for e in env if e.startswith(p)), None)
+
+
+def env_set(env: list, key: str, val) -> list:
+    p = key + "="
+    out = [e for e in env if not e.startswith(p)]
+    if val is not None:
+        out.append(f"{p}{val}")
+    return out
+
+
+def size_gb(v) -> int | None:
+    m = re.match(r"^(\d+)\s*G", str(v or ""), re.I)
+    return int(m.group(1)) if m else None
+
+
+def folder_used(path: Path) -> int:
+    """Bytes really used on disk (disk images are sparse, so not their full size)."""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def vm_param(req) -> str:
+    name = req.match_info["name"]
+    if not NAME_RE.match(name):
+        raise web.HTTPBadRequest(text=json.dumps({"error": "Bad name."}), content_type="application/json")
+    return name
+
+
+async def inspect_vm(app, name: str) -> dict:
+    try:
+        c = await dk(app, "GET", f"/containers/{PREFIX}{name}/json")
+    except DockerError:
+        raise web.HTTPNotFound(text=json.dumps({"error": "No VM with that name."}),
+                               content_type="application/json")
+    if (c["Config"]["Labels"] or {}).get(LABEL) != "1":
+        raise web.HTTPNotFound(text=json.dumps({"error": "No VM with that name."}),
+                               content_type="application/json")
+    return c
+
+
+async def api_vm_get(req):
+    need(req, "use")
+    name = vm_param(req)
+    c = await inspect_vm(req.app, name)
+    lab, env = c["Config"]["Labels"] or {}, c["Config"]["Env"] or []
+    osid = lab.get(f"{LABEL}.os", "?")
+    folder = STORAGE_LOCAL / name
+    disks = [{"n": n, "size": size_gb(env_get(env, f"DISK{n}_SIZE"))}
+             for n in EXTRA if env_get(env, f"DISK{n}_SIZE")]
+
+    def usage():
+        extra = {d["n"]: folder_used(folder / f"disk{d['n']}") for d in disks}
+        return folder_used(folder) - sum(extra.values()), extra
+    used, extra_used = await asyncio.to_thread(usage)
+    for d in disks:
+        d["used"] = extra_used[d["n"]]
+    info = host_info()
+    return web.json_response({
+        "name": name, "os": osid, "os_label": CATALOG.get(osid, (osid,))[0],
+        "windows": c["Config"]["Image"].startswith(WIN),
+        "ram": size_gb(env_get(env, "RAM_SIZE")) or int(lab.get(f"{LABEL}.ram") or 0),
+        "cpu": int(env_get(env, "CPU_CORES") or lab.get(f"{LABEL}.cpu") or 0),
+        "disk": size_gb(env_get(env, "DISK_SIZE")) or int(lab.get(f"{LABEL}.disk") or 0),
+        "used": used, "disks": disks,
+        "vpn": lab.get(f"{LABEL}.vpn") == "1", "vpn_available": bool(VPN_FROM),
+        "running": c["State"]["Running"], "state": c["State"]["Status"],
+        "started": c["State"].get("StartedAt"),
+        "created": lab.get(f"{LABEL}.created"), "created_by": lab.get(f"{LABEL}.by", ""),
+        "max_ram": info["mem_total"] // 2**30 - 2, "max_cpu": info["cpus"],
+    })
+
+
+async def api_vm_update(req):
+    need(req, "manage")
+    app = req.app
+    name = vm_param(req)
+    c = await inspect_vm(app, name)
+    if c["State"]["Running"]:
+        return jerr("Shut the VM down first, then change its settings.")
+    d = await req.json()
+    lab, env = c["Config"]["Labels"] or {}, c["Config"]["Env"] or []
+    info = host_info()
+
+    new = str(d.get("name") or name).strip().lower()
+    if not NAME_RE.match(new):
+        return jerr("Name: lowercase letters, numbers and dashes (max 31).")
+    if new != name:
+        if new in {v["name"] for v in await list_vms(app)} or new in pending:
+            return jerr("A VM with that name already exists.")
+        if (STORAGE_LOCAL / new).exists():
+            return jerr("A disk folder with that name already exists; pick another name.")
+    try:
+        ram, cpu, disk = int(d.get("ram")), int(d.get("cpu")), int(d.get("disk"))
+    except (TypeError, ValueError):
+        return jerr("RAM, CPU and disk must be numbers.")
+    if not 1 <= ram <= info["mem_total"] // 2**30 - 2:
+        return jerr("RAM is out of range.")
+    if not 1 <= cpu <= info["cpus"]:
+        return jerr("CPU cores out of range.")
+    old_disk = size_gb(env_get(env, "DISK_SIZE")) or 0
+    if disk < old_disk:
+        return jerr(f"The disk can only grow (it is {old_disk} GB now).")
+    if disk > 4096:
+        return jerr("Disk can be at most 4096 GB.")
+
+    old_extra = {n: size_gb(env_get(env, f"DISK{n}_SIZE")) for n in EXTRA if env_get(env, f"DISK{n}_SIZE")}
+    extra = {}
+    for x in d.get("disks") or []:
+        try:
+            n, size = int(x.get("n")), int(x.get("size"))
+        except (TypeError, ValueError, AttributeError):
+            return jerr("Extra disk sizes must be numbers.")
+        if n not in EXTRA or n in extra:
+            return jerr("Bad extra disk.")
+        if not 1 <= size <= 4096:
+            return jerr("Extra disks must be 1–4096 GB.")
+        if size < (old_extra.get(n) or 0):
+            return jerr(f"Disk {n} can only grow (it is {old_extra[n]} GB now).")
+        extra[n] = size
+    removed = [n for n in old_extra if n not in extra]
+
+    vpn_was = lab.get(f"{LABEL}.vpn") == "1"
+    vpn = bool(d.get("vpn"))
+    if vpn and not VPN_FROM:
+        return jerr("The VPN isn't set up for VMs (VM_VPN_FROM).")
+
+    # The new container
+    spec = spec_from(c)
+    e = spec["Env"]
+    e = env_set(e, "RAM_SIZE", f"{ram}G")
+    e = env_set(e, "CPU_CORES", cpu)
+    e = env_set(e, "DISK_SIZE", f"{disk}G")
+    for n in EXTRA:
+        e = env_set(e, f"DISK{n}_SIZE", f"{extra[n]}G" if n in extra else None)
+    spec["Env"] = e
+    binds = [b for b in spec["HostConfig"]["Binds"]
+             if b.split(":")[1] not in ["/storage"] + [f"/storage{n}" for n in EXTRA]]
+    binds.append(f"{STORAGE_HOST}/{new}:/storage")
+    binds += [f"{STORAGE_HOST}/{new}/disk{n}:/storage{n}" for n in sorted(extra)]
+    spec["HostConfig"]["Binds"] = binds
+    spec["Labels"].update({f"{LABEL}.name": new, f"{LABEL}.ram": str(ram),
+                           f"{LABEL}.cpu": str(cpu), f"{LABEL}.disk": str(disk)})
+    if vpn:
+        use_vpn_network(spec, new)
+    else:
+        use_plain_network(spec)
+
+    # Do it: folder, VPN container, VM container, then tidy up
+    old_dir, new_dir = STORAGE_LOCAL / name, STORAGE_LOCAL / new
+    if new != name and old_dir.exists():
+        old_dir.rename(new_dir)
+    try:
+        for n in extra:
+            (new_dir / f"disk{n}").mkdir(parents=True, exist_ok=True)
+        if vpn and (new != name or not vpn_was):
+            await create_vpn(app, new)
+        await replace_container(app, PREFIX + name, PREFIX + new, spec)
+    except Exception as ex:
+        if new != name and new_dir.exists() and not old_dir.exists():
+            new_dir.rename(old_dir)
+        log(req, f"settings for {name} not saved: {ex!r}")
+        return jerr(f"Couldn't save: {ex}")
+    if vpn_was and (new != name or not vpn):
+        try:
+            await dk(app, "DELETE", f"/containers/{VPN_PREFIX}{name}", params={"force": "1"})
+        except DockerError:
+            pass
+    if d.get("delete_removed"):
+        for n in removed:
+            target = (new_dir / f"disk{n}").resolve()
+            if target.parent == new_dir.resolve() and target.is_dir():
+                await asyncio.to_thread(shutil.rmtree, target)
+    log(req, f"settings saved for {name}" + (f" (now {new})" if new != name else ""))
+    return web.json_response({"ok": True, "name": new})
+
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def demux(b: bytes) -> bytes:
+    """Docker's log stream has an 8-byte header per chunk when the container has no TTY."""
+    out, i = [], 0
+    while i + 8 <= len(b) and b[i] in (0, 1, 2) and b[i + 1:i + 4] == b"\0\0\0":
+        n = int.from_bytes(b[i + 4:i + 8], "big")
+        out.append(b[i + 8:i + 8 + n])
+        i += 8 + n
+    return b"".join(out) if out else b
+
+
+async def api_vm_logs(req):
+    """The last lines the VM's container (or ?vpn=1: its VPN container) printed."""
+    need(req, "manage")
+    name = vm_param(req)
+    cid = (VPN_PREFIX if req.query.get("vpn") == "1" else PREFIX) + name
+    async with req.app["docker"].get(f"http://docker/containers/{cid}/logs",
+                                     params={"stdout": "1", "stderr": "1", "tail": "300"}) as r:
+        if r.status != 200:
+            return jerr("No log for that.", 404)
+        raw = await r.read()
+    text = ANSI.sub("", demux(raw).decode(errors="replace")).replace("\r", "")
+    return web.json_response({"log": text})
+
+
 # ---------------------------------------------------------------- console proxy
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
@@ -909,6 +1148,9 @@ def build():
     r.add_get("/api/vms", api_vms)
     r.add_get("/api/catalog", api_catalog)
     r.add_post("/api/vms", api_create)
+    r.add_get("/api/vms/{name}", api_vm_get)
+    r.add_patch("/api/vms/{name}", api_vm_update)
+    r.add_get("/api/vms/{name}/logs", api_vm_logs)
     r.add_post("/api/vms/{name}/{action}", api_action)
     r.add_delete("/api/vms/{name}", api_delete)
     r.add_get("/vm/{name}/console", console_redirect)

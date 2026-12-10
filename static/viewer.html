@@ -26,6 +26,7 @@
     <span class="hint hide-sm" id="specs"></span></div>
   <button class="btn sm" id="fsBtn">⛶ Full screen</button>
   <a class="btn sm hide-sm" id="tabBtn" target="_blank">New tab ↗</a>
+  <a class="btn sm" id="setBtn" hidden title="Settings, force off and log">⚙ Settings</a>
   <button class="btn sm" id="rbBtn">Restart</button>
   <button class="btn sm danger" id="stopBtn">Shut down</button>
 </div>
@@ -90,6 +91,9 @@ $('#startBtn').onclick = () => act('start', 'Starting…');
 $('#rbBtn').onclick = () => act('restart', 'Restarting…');
 $('#fsBtn').onclick = () => { const w = $('#wrap'); (w.requestFullscreen || w.webkitRequestFullscreen).call(w); };
 $('#switch').onchange = e => location.href = `/vm/${e.target.value}`;
+
+$('#setBtn').href = `/#settings=${encodeURIComponent(name)}`;
+api('GET', '/api/me').then(me => $('#setBtn').hidden = !me.can.includes('manage')).catch(() => {});
 
 poll();
 setInterval(poll, 4000);

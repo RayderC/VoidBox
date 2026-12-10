@@ -59,6 +59,58 @@
   </form>
 </dialog>
 
+<dialog id="setDlg" class="wide">
+  <form id="setForm">
+    <h2 class="sethead">⚙ <span id="setTitle"></span> <span class="badge" id="setState"></span></h2>
+    <div class="actions" id="setActs"></div>
+    <div class="hint" id="setInfo"></div>
+
+    <div class="sect">Settings</div>
+    <div class="note" id="setLocked">Shut the VM down to change these. They apply the next time it starts.</div>
+    <fieldset id="setFields">
+      <label class="f">Name
+        <input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,30}" title="lowercase letters, numbers and dashes">
+      </label>
+      <div class="row">
+        <label class="f">RAM (GB) <input name="ram" type="number" min="1" required></label>
+        <label class="f">CPU cores <input name="cpu" type="number" min="1" required></label>
+        <label class="f">Main disk (GB) <input name="disk" type="number" required></label>
+      </div>
+      <div class="hint" id="diskUse"></div>
+
+      <div class="sect">Extra disks</div>
+      <div id="xdisks"></div>
+      <div><button class="btn sm" type="button" id="addDisk">+ Add a disk</button></div>
+      <label class="check" id="delRemovedRow" hidden>
+        <input type="checkbox" name="delete_removed"> Also delete the removed disks' files (their data is lost)
+      </label>
+      <div class="hint">Disks can grow but not shrink. After growing one, extend the partition inside the VM
+        (Windows: Disk Management → Extend Volume; Linux: GParted or <code>growpart</code>).
+        A new disk shows up empty and needs formatting inside the VM.</div>
+
+      <div id="vpnSect">
+        <div class="sect">Network</div>
+        <label class="check"><input type="checkbox" name="vpn"> Send all of this VM's internet traffic through the VPN</label>
+      </div>
+    </fieldset>
+
+    <details id="logBox">
+      <summary>Log</summary>
+      <div class="actions" style="margin:8px 0">
+        <button class="btn sm" type="button" onclick="loadLog(0)">VM log</button>
+        <button class="btn sm" type="button" id="vpnLogBtn" onclick="loadLog(1)">VPN log</button>
+      </div>
+      <pre class="log" id="logPre"></pre>
+    </details>
+
+    <div class="err" id="setErr"></div>
+    <div class="foot">
+      <button class="btn" type="button" data-close>Close</button>
+      <button class="btn primary" type="submit" id="setSave">Save settings</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/common.js"></script>
 <script>
 const gb = b => (b / 2**30).toFixed(0);
@@ -93,15 +145,16 @@ function render(data) {
                   : v.state === 'error' ? v.status : 'Off');
     const n = esc(v.name), dis = busy[v.name] ? 'disabled' : '';
     const del = manage ? `<button class="btn danger" onclick="askDelete('${n}')" title="Delete">✕</button>` : '';
+    const gear = manage ? `<button class="btn" onclick="openSettings('${n}')" title="Settings &amp; controls">⚙</button>` : '';
     let acts;
     if (v.state === 'creating') acts = `<button class="btn primary" disabled>Setting up…</button>`;
     else if (v.state === 'error') acts = del;
     else if (v.state === 'running') acts =
       `<a class="btn primary" href="/vm/${n}">Open ▸</a>
-       <button class="btn" onclick="act('${n}','stop')" ${dis}>Shut down</button>${del}`;
+       <button class="btn" onclick="act('${n}','stop')" ${dis}>Shut down</button>${gear}${del}`;
     else acts =
       `<button class="btn primary" onclick="startOpen('${n}')" ${dis}>Start &amp; open ▸</button>
-       <button class="btn" onclick="act('${n}','start')" ${dis}>Start</button>${del}`;
+       <button class="btn" onclick="act('${n}','start')" ${dis}>Start</button>${gear}${del}`;
     return `<div class="card ${v.state}">
       <div class="head"><div class="osicon ${win ? 'win' : 'lin'}">${win ? '⊞' : esc(v.os.slice(0, 2).toUpperCase())}</div>
         <div style="flex:1;min-width:0"><div class="name">${n}</div><div class="sub">${esc(v.os_label)}${v.vpn ? ' · <span class="vpntag" title="All its traffic goes through the VPN">via VPN</span>' : ''}</div></div></div>
@@ -113,6 +166,7 @@ function render(data) {
 
 async function refresh() {
   try { render(await api('GET', '/api/vms')); } catch (e) { if (e.message !== 'login') console.error(e); }
+  if ($('#setDlg').open && !setBusy) loadSettings(false).catch(() => {});
 }
 
 async function act(name, action) {
@@ -164,6 +218,107 @@ $('#delForm').onsubmit = async e => {
   btn.disabled = false;
 };
 
+// ── Settings & controls for one VM ──────────────────────────────────────
+const size = b => b >= 2**30 ? (b / 2**30).toFixed(1) + ' GB' : (b / 2**20).toFixed(0) + ' MB';
+let setVm = null, setData = null, xd = [], setBusy = '';
+
+async function openSettings(name) {
+  setVm = name; $('#setErr').textContent = ''; $('#logPre').textContent = ''; $('#logBox').open = false;
+  try { await loadSettings(true); $('#setDlg').showModal(); } catch (e) { toast(e.message); }
+}
+
+async function loadSettings(fill) {
+  const d = setData = await api('GET', `/api/vms/${encodeURIComponent(setVm)}`);
+  const f = $('#setForm');
+  $('#setTitle').textContent = d.name;
+  $('#setState').textContent = setBusy || (d.running ? 'running' : 'off');
+  $('#setState').className = 'badge' + (d.running && !setBusy ? ' on' : '');
+  const dis = setBusy ? 'disabled' : '';
+  $('#setActs').innerHTML = d.running
+    ? `<a class="btn primary" href="/vm/${encodeURIComponent(d.name)}">Open ▸</a>
+       <button class="btn" type="button" onclick="setAct('restart')" ${dis}>Restart</button>
+       <button class="btn" type="button" onclick="setAct('stop')" ${dis}>Shut down</button>
+       <button class="btn danger" type="button" id="killBtn" onclick="armKill()" ${dis}
+               title="Pulls the plug: unsaved work in the VM is lost">Force off</button>`
+    : `<button class="btn primary" type="button" onclick="setAct('start')" ${dis}>Start</button>`;
+  $('#setInfo').textContent = [d.os_label, d.running && d.started ? `up since ${new Date(d.started).toLocaleString()}` : '',
+    d.created ? `made ${d.created}${d.created_by ? ' by ' + d.created_by : ''}` : ''].filter(Boolean).join(' · ');
+  $('#setFields').disabled = d.running;
+  $('#setLocked').hidden = !d.running;
+  $('#setSave').disabled = d.running;
+  $('#vpnSect').hidden = !d.vpn_available && !d.vpn;
+  $('#vpnLogBtn').hidden = !d.vpn;
+  if (fill) {
+    f.name.value = d.name; f.ram.value = d.ram; f.cpu.value = d.cpu; f.disk.value = d.disk;
+    f.ram.max = d.max_ram; f.cpu.max = d.max_cpu; f.disk.min = d.disk; f.disk.max = 4096;
+    f.vpn.checked = d.vpn; f.delete_removed.checked = false;
+    xd = d.disks.map(x => ({ n: x.n, size: x.size, orig: x.size, used: x.used }));
+    renderDisks();
+  }
+  $('#diskUse').textContent = `Main disk: ${size(d.used)} used of ${d.disk} GB.`;
+}
+
+function renderDisks() {
+  $('#xdisks').innerHTML = xd.length ? xd.map((x, i) => `
+    <div class="xdisk">
+      <span>Disk ${x.n}</span>
+      <input class="in" type="number" min="${x.orig || 1}" max="4096" value="${x.size}"
+             oninput="xd[${i}].size = this.value"> GB
+      <span class="hint">${x.orig ? size(x.used) + ' used' : 'new'}</span>
+      <button class="btn sm danger" type="button" onclick="xd.splice(${i}, 1); renderDisks()" title="Remove">✕</button>
+    </div>`).join('') : '<div class="hint">None.</div>';
+  $('#addDisk').disabled = xd.length >= 3;
+  $('#delRemovedRow').hidden = !setData.disks.some(o => !xd.find(x => x.n === o.n));
+}
+
+$('#addDisk').onclick = () => {
+  const n = [2, 3, 4].find(n => !xd.find(x => x.n === n));
+  if (n) { xd.push({ n, size: 64, orig: null }); renderDisks(); }
+};
+
+async function setAct(action) {
+  setBusy = { start: 'starting…', stop: 'shutting down…', restart: 'restarting…', kill: 'forcing off…' }[action];
+  await loadSettings(false).catch(() => {});
+  try { await api('POST', `/api/vms/${encodeURIComponent(setVm)}/${action}`); } catch (e) { $('#setErr').textContent = e.message; }
+  setBusy = '';
+  await loadSettings(false).catch(() => {});
+  refresh();
+}
+
+// Two clicks to force off, instead of a browser pop-up.
+let killArmed = 0;
+function armKill() {
+  if (Date.now() - killArmed < 3000) return setAct('kill');
+  killArmed = Date.now(); $('#killBtn').textContent = 'Click again to force off';
+  setTimeout(() => { const b = $('#killBtn'); if (b) b.textContent = 'Force off'; }, 3000);
+}
+
+async function loadLog(vpn) {
+  $('#logPre').textContent = 'Loading…';
+  try {
+    const r = await api('GET', `/api/vms/${encodeURIComponent(setVm)}/logs${vpn ? '?vpn=1' : ''}`);
+    $('#logPre').textContent = r.log.trim() || '(empty)';
+    $('#logPre').scrollTop = $('#logPre').scrollHeight;
+  } catch (e) { $('#logPre').textContent = e.message; }
+}
+$('#logBox').ontoggle = () => { if ($('#logBox').open && !$('#logPre').textContent) loadLog(0); };
+
+$('#setForm').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, btn = $('#setSave');
+  btn.disabled = true; $('#setErr').textContent = '';
+  try {
+    const r = await api('PATCH', `/api/vms/${encodeURIComponent(setVm)}`, {
+      name: f.name.value.trim(), ram: +f.ram.value, cpu: +f.cpu.value, disk: +f.disk.value,
+      disks: xd.map(x => ({ n: x.n, size: +x.size })), vpn: f.vpn.checked,
+      delete_removed: f.delete_removed.checked,
+    });
+    setVm = r.name; toast('Saved. It takes effect the next time the VM starts.');
+    await loadSettings(true); refresh();
+  } catch (err) { $('#setErr').textContent = err.message; }
+  btn.disabled = !!setData?.running;
+};
+
 (async () => {
   me = await initNav('vms');
   $('#newBtn').hidden = !me.can.includes('manage');
@@ -171,6 +326,8 @@ $('#delForm').onsubmit = async e => {
   $('#osSel').innerHTML = catalog.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('');
   refresh();
   setInterval(refresh, 4000);
+  const m = location.hash.match(/^#settings=(.+)$/);
+  if (m && me.can.includes('manage')) { history.replaceState(null, '', '/'); openSettings(decodeURIComponent(m[1])); }
 })();
 </script>
 </body>

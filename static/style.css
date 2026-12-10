@@ -199,3 +199,22 @@ dialog h2 { margin: 0; font-size: 17px; }
 .badge.on { color: var(--success); border-color: var(--success); }
 .ssoform { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-width: 520px; }
 .vpntag { color: var(--accent-cyan); }
+
+/* ─── VM settings dialog ─────────────────────────────────────────────── */
+dialog.wide { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+.sethead { display: flex; align-items: center; gap: 10px; }
+.sect { color: var(--accent-cyan); font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+  border-bottom: 1px solid var(--border-bright); padding-bottom: 4px; margin-top: 4px; }
+fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+fieldset:disabled { opacity: .5; }
+.note { font-size: 12px; color: var(--warning); }
+label.check { display: flex; gap: 8px; align-items: center; }
+.xdisk { display: flex; align-items: center; gap: 10px; }
+.xdisk > span:first-child { min-width: 52px; }
+.xdisk input.in { width: 100px; padding: 6px 8px; }
+.xdisk .hint { flex: 1; }
+pre.log { background: #05050a; border: 1px solid var(--border-bright); border-radius: var(--radius-sm);
+  padding: 10px; font-size: 11px; line-height: 1.45; max-height: 300px; overflow: auto; white-space: pre-wrap;
+  word-break: break-all; margin: 0; color: var(--text-muted); }
+details summary { cursor: pointer; color: var(--text-muted); }
+code { color: var(--accent-cyan); }

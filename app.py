@@ -1111,8 +1111,28 @@ async def on_stop(app):
     await app["http"].close()
 
 
+# Browser protections for VoidBox's own pages and API. A VM's screen (/vm/<name>/console/...) is the VM's
+# own web page passed through, so it keeps the headers the VM sends.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                               "img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-src 'self'; "
+                               "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'",
+}
+
+
+async def security_headers(req: web.Request, resp: web.StreamResponse) -> None:
+    if "/console/" in req.path or isinstance(resp, web.WebSocketResponse):
+        return
+    for k, v in SECURITY_HEADERS.items():
+        resp.headers.setdefault(k, v)
+
+
 def build():
     app = web.Application(middlewares=[auth], client_max_size=4 * 2**20)
+    app.on_response_prepare.append(security_headers)
     app.on_startup.append(on_start)
     app.on_cleanup.append(on_stop)
     r = app.router

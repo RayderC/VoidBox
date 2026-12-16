@@ -301,6 +301,9 @@ async def api_users(req):
     users = store.list_users()
     for u in users:
         u["sessions"] = store.session_count(u["id"])
+        full = store.get_user(u["id"]) or {}
+        u["amethyst"] = bool(full.get("amethyst"))
+        u["no_password"] = str(full.get("password", "")).startswith("!sso-")
         last = next((r for r in store.signins_for(u["id"]) if r["ok"]), None)
         u["last_signin"] = last["at"] if last else None
     return web.json_response(users)

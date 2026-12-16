@@ -81,7 +81,7 @@ async function load() {
   users = await api('GET', '/api/users');
   $('#users').innerHTML = users.map(u => `<tr>
     <td><b>${esc(u.username)}</b>${u.id === me.id ? ' <span class="hint">(you)</span>' : ''}</td>
-    <td><span class="role ${u.role}">${u.role}</span></td>
+    <td><span class="role ${u.role}">${u.role}</span>${u.amethyst ? ' <span class="role mod" title="Linked to an Amethyst account: signing in through Amethyst opens this account">Amethyst</span>' : ''}${u.no_password ? ' <span class="role user" title="Made by Amethyst with no password: they can only sign in through Amethyst until an admin sets one here">No password</span>' : ''}</td>
     <td>${esc(u.created_at)}</td>
     <td>${u.last_signin ? ago(u.last_signin) : '<span class="hint">never</span>'}</td>
     <td>${u.sessions}</td>

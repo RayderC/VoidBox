@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import time
 from urllib.parse import urlsplit
 
@@ -65,7 +66,74 @@ def verify_pass(secret: str, token, aud: str, nonce: str, now: float | None = No
         raise ValueError("That sign-in pass was for a different address.")
     if not nonce or p.get("nonce") != nonce:
         raise ValueError("That sign-in didn't start here. Try again.")
+    # The newer, optional parts: anything odd is dropped rather than trusted.
+    if not isinstance(p.get("ext"), str) or not re.fullmatch(r"[\w-]{1,64}:\d{1,12}", p["ext"], re.A):
+        p.pop("ext", None)
+    for k in ("create", "exact"):
+        if p.get(k) is not True:
+            p.pop(k, None)
+    if not isinstance(p.get("role"), str) or not re.fullmatch(r"[a-z]{1,20}", p["role"]):
+        p.pop("role", None)
+    ra = p.get("roleAt")
+    p["roleAt"] = ra if isinstance(ra, (int, float)) and not isinstance(ra, bool) and ra >= 0 else 0
     return p
+
+
+def account_for_pass(p: dict) -> dict:
+    """The VoidBox account a checked pass signs in to. Same rules as accountForPass in the
+    other apps' ssoCore.ts:
+    1. the one already linked to this Amethyst user (moved to the account an admin named in
+       Amethyst, if that one is free);
+    2. else the one with the same name, which gets linked (unless it's linked to someone else);
+    3. else a new one, if Amethyst allows it (no password: an admin can set one).
+    Then Amethyst's role is applied if it was set after the last change made in VoidBox.
+    Raises ValueError with a readable message when there's no account to use."""
+    ext, sub = p.get("ext"), p["sub"]
+    role_at = p.get("roleAt") or 0
+
+    def run(data):
+        users = data["users"]
+        by_name = lambda n: next((u for u in users if u["username"].lower() == n.strip().lower()), None)
+        u = next((x for x in users if ext and x.get("amethyst") == ext), None)
+        if u and p.get("exact") and u["username"].lower() != sub.lower():
+            named = by_name(sub)
+            if named and not named.get("amethyst"):
+                u.pop("amethyst", None)
+                u = named
+                u["amethyst"] = ext
+        if not u:
+            u = by_name(sub)
+            if u and u.get("amethyst") and ext and u["amethyst"] != ext:
+                raise ValueError(f'The VoidBox account "{u["username"]}" belongs to a different Amethyst '
+                                 "user. An admin can set which VoidBox account to use in Amethyst under Users → Apps.")
+            if not u:
+                if not p.get("create"):
+                    raise ValueError(f'There\'s no VoidBox account named "{sub}". An admin can make one, '
+                                     "or let Amethyst make it (Amethyst → Users → Apps).")
+                name = sub.strip()
+                if problem := store.username_problem(name):
+                    raise ValueError(f'"{name}" won\'t work as a VoidBox username. {problem}')
+                role = p.get("role") if p.get("role") in store.ROLES else "user"
+                u = {"id": data["nextUserId"], "username": name,
+                     "password": "!sso-" + secrets.token_urlsafe(18), "role": role,
+                     "role_at": role_at if p.get("role") == role else 0,
+                     "created_at": time.strftime("%Y-%m-%d %H:%M")}
+                data["nextUserId"] += 1
+                users.append(u)
+            if ext:
+                for x in users:
+                    if x is not u and x.get("amethyst") == ext:
+                        x.pop("amethyst", None)
+                u["amethyst"] = ext
+        want = p.get("role")
+        if want in store.ROLES and role_at > (u.get("role_at") or 0) and want != u["role"]:
+            # Never leave VoidBox without an admin.
+            if u["role"] != "admin" or any(x["role"] == "admin" and x["id"] != u["id"] for x in users):
+                u["role"] = want
+                u["role_at"] = role_at
+        return dict(u)
+
+    return store.transact(run)
 
 
 def amethyst_origin(value) -> str | None:

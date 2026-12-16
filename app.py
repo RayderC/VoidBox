@@ -221,15 +221,16 @@ async def api_sso_callback(req):
     if not cookie or not secrets.compare_digest(cookie, req.query.get("state", "")):
         return fail("That sign-in didn't start here. Try again.")
     try:
-        sub = sso.verify_pass(cfg["secret"], req.query.get("token"),
-                              aud=sso.origin_from(req), nonce=cookie)["sub"]
+        p = sso.verify_pass(cfg["secret"], req.query.get("token"),
+                            aud=sso.origin_from(req), nonce=cookie)
     except ValueError as e:
         return fail(str(e))
-    u = store.find_user(sub)
     agent = req.headers.get("User-Agent", "")
-    if not u:
-        store.record_signin(sub, None, False, client_ip(req), agent)
-        return fail(f'There\'s no VoidBox account named "{sub}". Ask an admin to make one with that name.')
+    try:
+        u = sso.account_for_pass(p)
+    except ValueError as e:
+        store.record_signin(p["sub"], None, False, client_ip(req), agent)
+        return fail(str(e))
     store.record_signin(u["username"], u["id"], True, client_ip(req), agent)
     resp = redirect("/")
     set_login_cookie(req, resp, u["id"])

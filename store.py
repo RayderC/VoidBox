@@ -160,6 +160,8 @@ def update_user(uid: int, username: str | None = None, password: str | None = No
             if u["role"] == "admin" and not _other_admin(data, uid):
                 raise ValueError("You can't remove the last admin.")
             u["role"] = role
+            # So a role set in Amethyst earlier doesn't undo this at their next Amethyst sign-in.
+            u["role_at"] = int(time.time() * 1000)
         _write(data)
         return public(u)
 
@@ -175,6 +177,15 @@ def delete_user(uid: int) -> None:
         data["users"].remove(u)
         data["sessions"] = {k: s for k, s in data["sessions"].items() if s["uid"] != uid}
         _write(data)
+
+
+def transact(fn):
+    """Reads everything, lets fn change it, writes it back (only if fn returns without raising)."""
+    with _lock:
+        data = _read()
+        out = fn(data)
+        _write(data)
+        return out
 
 
 def _other_admin(data: dict, uid: int) -> bool:

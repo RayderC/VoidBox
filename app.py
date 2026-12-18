@@ -200,7 +200,9 @@ async def api_sso(req):
     origin = sso.origin_from(req)
     state = secrets.token_urlsafe(24)
     q = urlencode({"app": sso.APP, "return": f"{origin}/api/sso/callback", "state": state})
-    resp = redirect(f"{cfg['url']}/sso?{q}")
+    via = sso.checked_via(cfg["secret"], req.query.get("via"), req.query.get("vsig"))
+    sso.follow(cfg, via)
+    resp = redirect(f"{via or cfg['url']}/sso?{q}")
     resp.set_cookie(SSO_COOKIE, state, max_age=600, httponly=True, samesite="Lax", path="/api/sso",
                     secure=origin.startswith("https:"))
     return resp
@@ -225,6 +227,7 @@ async def api_sso_callback(req):
                             aud=sso.origin_from(req), nonce=cookie)
     except ValueError as e:
         return fail(str(e))
+    sso.follow(cfg, p.get("iss"))
     agent = req.headers.get("User-Agent", "")
     try:
         u = sso.account_for_pass(p)

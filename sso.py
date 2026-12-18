@@ -76,7 +76,32 @@ def verify_pass(secret: str, token, aud: str, nonce: str, now: float | None = No
         p.pop("role", None)
     ra = p.get("roleAt")
     p["roleAt"] = ra if isinstance(ra, (int, float)) and not isinstance(ra, bool) and ra >= 0 else 0
+    if not isinstance(p.get("iss"), str) or amethyst_origin(p["iss"]) != p["iss"]:
+        p.pop("iss", None)
     return p
+
+
+def checked_via(secret: str, via, vsig, now: float | None = None) -> str | None:
+    """Amethyst's address from a Hub link (?via=…&vsig=…), if it's signed with the shared secret and under a
+    week old. VoidBox follows Amethyst to a new address this way, so nobody has to type it in again."""
+    origin = amethyst_origin(via)
+    if not origin or origin != via or not isinstance(vsig, str) or len(vsig) > 200:
+        return None
+    ts, _, sig = vsig.partition(".")
+    try:
+        t = int(ts)
+        got = _b64d(sig)
+    except Exception:
+        return None
+    if not sig or abs((now if now is not None else time.time()) - t) > 7 * 86400:
+        return None
+    return origin if hmac.compare_digest(got, _mac(secret, f"via:{origin}:{t}")) else None
+
+
+def follow(cfg: dict, url: str | None) -> None:
+    """Remember Amethyst's new address (not when it comes from the container's settings)."""
+    if url and url != cfg["url"] and not cfg["from_env"]:
+        store.set_settings(sso_url=url)
 
 
 def account_for_pass(p: dict) -> dict:

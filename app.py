@@ -255,7 +255,7 @@ async def api_admin_sso_save(req):
         return web.json_response(sso.status())
     url = sso.amethyst_origin(d.get("url"))
     if not url:
-        return jerr("Put in Amethyst's address, like rayder.xyz or http://192.168.1.5:3000")
+        return jerr("Put in Amethyst's address, like example.com or http://192.168.1.5:3000")
     secret = str(d.get("secret") or "").strip()
     if not sso.is_good_secret(secret):
         return jerr("Paste the whole shared secret from Amethyst (Dashboard → System).")

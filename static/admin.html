@@ -23,7 +23,7 @@
     <div class="hint" id="ssoState" style="margin-top:8px"></div>
     <form id="ssoForm" class="ssoform">
       <input class="in" name="url" autocomplete="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true"
-        aria-label="Amethyst address" placeholder="Amethyst's address, like rayder.xyz or http://192.168.1.5:3000">
+        aria-label="Amethyst address" placeholder="Amethyst's address, like example.com or http://192.168.1.5:3000">
       <input class="in" name="secret" type="password" autocomplete="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true"
         aria-label="Shared secret" placeholder="Shared secret">
       <div class="actions">
@@ -137,7 +137,7 @@ function showSso(s) {
     : 'Off. In Amethyst, open the dashboard, then <b>System</b>, turn on shared login, and copy its address and secret here.';
   $('#ssoForm').hidden = s.from_env;
   $('#ssoOff').hidden = !s.enabled;
-  $('#ssoForm').url.placeholder = s.url || "Amethyst's address, like rayder.xyz or http://192.168.1.5:3000";
+  $('#ssoForm').url.placeholder = s.url || "Amethyst's address, like example.com or http://192.168.1.5:3000";
 }
 $('#ssoForm').onsubmit = async e => {
   e.preventDefault(); $('#ssoErr').textContent = '';

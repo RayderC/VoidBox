@@ -41,6 +41,9 @@ A self-hosted web manager for virtual machines with a cyberpunk look. Create Win
 
 - Linux host with **KVM** (`/dev/kvm` must exist; enable SVM/VT-x in the BIOS)
 - Docker with Compose
+- A 64-bit Intel or AMD machine (the image is `linux/amd64`)
+
+**VoidBox controls Docker through its socket, which amounts to full control of the machine it runs on.** Give admin and mod accounts only to people you'd trust with the whole server.
 
 ---
 

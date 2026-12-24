@@ -162,7 +162,7 @@ def account_for_pass(p: dict) -> dict:
 
 
 def amethyst_origin(value) -> str | None:
-    """Amethyst's address as typed: "rayder.xyz", "https://rayder.xyz/",
+    """Amethyst's address as typed: "example.com", "https://example.com/",
     "http://192.168.1.5:3000/dashboard" all work. No scheme means https."""
     s = value.strip() if isinstance(value, str) else ""
     if not s or len(s) > 500:

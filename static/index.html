@@ -325,7 +325,9 @@ $('#setForm').onsubmit = async e => {
   catalog = await api('GET', '/api/catalog');
   $('#osSel').innerHTML = catalog.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('');
   refresh();
-  setInterval(refresh, 4000);
+  // Only while someone's looking; coming back to the tab catches up at once.
+  setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   const m = location.hash.match(/^#settings=(.+)$/);
   if (m && me.can.includes('manage')) { history.replaceState(null, '', '/'); openSettings(decodeURIComponent(m[1])); }
 })();

@@ -96,7 +96,8 @@ $('#setBtn').href = `/#settings=${encodeURIComponent(name)}`;
 api('GET', '/api/me').then(me => $('#setBtn').hidden = !me.can.includes('manage')).catch(() => {});
 
 poll();
-setInterval(poll, 4000);
+setInterval(() => { if (!document.hidden) poll(); }, 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 </script>
 </body>
 </html>

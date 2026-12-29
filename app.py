@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode
 
 from aiohttp import ClientSession, ClientTimeout, UnixConnector, WSMsgType, web
 
+import accounts
 import sso
 import store
 
@@ -95,7 +96,8 @@ def is_local(req) -> bool:
 # ---------------------------------------------------------------- auth
 
 PUBLIC = {"/login", "/setup", "/style.css", "/common.js", "/favicon.svg",
-          "/api/auth/login", "/api/auth/setup", "/api/sso", "/api/sso/callback"}
+          "/api/auth/login", "/api/auth/setup", "/api/sso", "/api/sso/callback",
+          "/api/amethyst"}  # signed with the shared secret instead (accounts.py)
 
 
 @web.middleware
@@ -239,6 +241,17 @@ async def api_sso_callback(req):
     set_login_cookie(req, resp, u["id"])
     resp.del_cookie(SSO_COOKIE, path="/api/sso")
     return resp
+
+
+async def api_amethyst(req):
+    """POST /api/amethyst: Amethyst managing VoidBox's accounts. See accounts.py."""
+    if (req.content_length or 0) > accounts.MAX_BODY:
+        return jerr("That's too large.", 413)
+    raw = await req.read()
+    if len(raw) > accounts.MAX_BODY:
+        return jerr("That's too large.", 413)
+    status, out = accounts.answer(req.headers.get("X-Amethyst"), raw)
+    return web.json_response(out, status=status, headers={"Cache-Control": "no-store"})
 
 
 async def api_admin_sso(req):
@@ -1159,6 +1172,7 @@ def build():
     r.add_post("/api/auth/setup", api_setup)
     r.add_get("/api/sso", api_sso)
     r.add_get("/api/sso/callback", api_sso_callback)
+    r.add_post("/api/amethyst", api_amethyst)
     r.add_get("/api/admin/sso", api_admin_sso)
     r.add_put("/api/admin/sso", api_admin_sso_save)
     r.add_get("/api/me", api_me)
